@@ -36,7 +36,11 @@ export default function Templates() {
     try {
       setLoading(true);
       setError('');
-      const response = await generateTemplates({ sessionId, answers });
+   const response = await generateTemplates({
+  sessionId,
+  projectIdea,
+  answers,
+   });
       setTemplates(response.templates || []);
     } catch (err) {
       setError(err.message || 'Unable to load homepage templates.');
@@ -45,10 +49,16 @@ export default function Templates() {
     }
   };
 
-  useEffect(() => {
-    loadTemplates();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+useEffect(() => {
+  if (!projectIdea) {
+    setError('Project description is missing. Please complete the questionnaire.');
+    setLoading(false);
+    return;
+  }
+
+  loadTemplates();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [sessionId]);
 
   const handleSelectTemplate = async (template) => {
     setSelectingId(template.id);
@@ -95,8 +105,8 @@ export default function Templates() {
               Choose your homepage design directions
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#555B64]">
-              Preview these curated mock homepage layouts and select one or more visual
-              directions to include in your project brief.
+             Preview five AI-generated homepage designs tailored to your project and
+select one or more designs to include in your project brief.
             </p>
           </div>
 
@@ -115,7 +125,7 @@ export default function Templates() {
               Preparing homepage design references...
             </div>
             <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-              {[1, 2, 3, 4].map((skeleton) => (
+              {[1, 2, 3, 4,5].map((skeleton) => (
                 <div
                   key={skeleton}
                   className="overflow-hidden rounded-xl border border-[#E6E8EC] bg-white p-5"
