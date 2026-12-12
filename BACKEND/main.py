@@ -1,8 +1,10 @@
-"""BriefReady production API: Gemini template generation + Firebase persistence."""
+"""BriefReady production API: Gemini template generation + Firebase persistence + Admin API."""
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 
-# Load local backend/.env during development; Render supplies env vars directly.
+# Load local BACKEND/.env (and any CWD .env) during development; Render supplies env vars directly.
+load_dotenv(Path(__file__).resolve().parent / ".env")
 load_dotenv()
 
 import re
@@ -18,14 +20,38 @@ from typing import Any
 from google import genai
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-if not GEMINI_API_KEY:
-    raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
-
 TEXT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-client = genai.Client(api_key=GEMINI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+if not GEMINI_API_KEY:
+    print("[BriefReady] Warning: GEMINI_API_KEY is not set. Template generation is disabled until configured.")
+
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+
+try:
+    from .admin_service import (
+        SUBMISSION_LOGS_DIR,
+        compute_dashboard_stats,
+        generate_and_store_summary,
+        get_firestore_template_html,
+        get_submission_by_reference_id,
+        list_all_submissions,
+        resolve_submission_image_path,
+    )
+except ImportError:
+    from admin_service import (
+        SUBMISSION_LOGS_DIR,
+        compute_dashboard_stats,
+        generate_and_store_summary,
+        get_firestore_template_html,
+        get_submission_by_reference_id,
+        list_all_submissions,
+        resolve_submission_image_path,
+    )
 
 import re
 import time
@@ -62,6 +88,8 @@ def _retry_wait(attempt):
 
 def generate_design_directions(project_brief, max_retries=4):
     """Ask Gemini to invent five distinct design directions suited to this brief."""
+    if client is None:
+        raise RuntimeError("GEMINI_API_KEY is not configured on the backend.")
     prompt = f"""
 You are an expert brand strategist and senior UI/UX designer.
 Analyse the project brief and propose exactly FIVE distinct website design directions.
@@ -121,6 +149,8 @@ Rules:
 
 
 def generate_single_template(project_brief, index, direction, max_retries=4):
+    if client is None:
+        raise RuntimeError("GEMINI_API_KEY is not configured on the backend.")
     prompt = f"""
 You are a senior UI/UX designer and frontend developer.
 Create a complete, polished, responsive website homepage as a standalone HTML document.
@@ -211,28 +241,32 @@ def generate_templates(project_brief, max_workers=2):
 print("BriefReady dynamic HTML generation engine is ready!")
 
 # Firebase Admin SDK configuration (Firestore only)
-import firebase_admin
-from firebase_admin import credentials, firestore
-
+db = None
+firebase_error = None
 firebase_service_account_text = os.getenv("FIREBASE_SERVICE_ACCOUNT")
 
-if not firebase_service_account_text:
-    raise RuntimeError("Missing FIREBASE_SERVICE_ACCOUNT environment variable.")
+if firebase_service_account_text:
+    try:
+        import firebase_admin
+        from firebase_admin import credentials, firestore
 
-try:
-    firebase_service_account = json.loads(firebase_service_account_text)
-except json.JSONDecodeError as exc:
-    raise RuntimeError(
-        "FIREBASE_SERVICE_ACCOUNT must contain valid service-account JSON."
-    ) from exc
+        firebase_service_account = json.loads(firebase_service_account_text)
+        if firebase_admin._apps:
+            firebase_app = firebase_admin.get_app()
+        else:
+            firebase_credential = credentials.Certificate(firebase_service_account)
+            firebase_app = firebase_admin.initialize_app(firebase_credential)
 
-if firebase_admin._apps:
-    firebase_app = firebase_admin.get_app()
+        db = firestore.client(app=firebase_app)
+    except json.JSONDecodeError:
+        firebase_error = "FIREBASE_SERVICE_ACCOUNT must contain valid service-account JSON."
+        print(f"[BriefReady] Warning: {firebase_error}")
+    except Exception as exc:
+        firebase_error = f"Firebase initialization failed: {type(exc).__name__}"
+        print(f"[BriefReady] Warning: {firebase_error}")
 else:
-    firebase_credential = credentials.Certificate(firebase_service_account)
-    firebase_app = firebase_admin.initialize_app(firebase_credential)
-
-db = firestore.client(app=firebase_app)
+    firebase_error = "FIREBASE_SERVICE_ACCOUNT is not set; reading local submission-logs only."
+    print(f"[BriefReady] Info: {firebase_error}")
 import re
 
 
@@ -336,15 +370,17 @@ print("Firestore template storage helper is ready.")
 app = FastAPI(title="BriefReady Gemini + Firebase API", version="2.0.0")
 
 # Set FRONTEND_ORIGINS on Render to your Vercel URL(s), comma-separated.
-# Localhost is included by default for local development.
+# Localhost is included by default for local development when FRONTEND_ORIGINS is unset.
 frontend_origins = os.getenv(
     "FRONTEND_ORIGINS",
-    "http://localhost:5175,http://127.0.0.1:5175"
+    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:4173,http://127.0.0.1:4173"
 )
-allowed_origins = [origin.strip().rstrip("/") for origin in frontend_origins.split(",") if origin.strip()]
+allowed_origins = [origin.strip().rstrip("/") for origin in frontend_origins.split(",") if origin.strip() and origin.strip() != "*"]
+frontend_origin_regex = os.getenv("FRONTEND_ORIGIN_REGEX", "").strip() or None
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=frontend_origin_regex,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
@@ -418,13 +454,20 @@ def home():
 def health():
     return {
         "status": "ok",
+        "service": "briefready-api",
         "gemini_configured": bool(GEMINI_API_KEY),
-        "firebase_configured": bool(db)
+        "groq_configured": bool(GROQ_API_KEY),
+        "firebase_configured": bool(db),
     }
 
 
 @app.post("/api/templates/generate")
 def generate_templates_api(request: BriefRequest):
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini template generation is unavailable: GEMINI_API_KEY is not configured.",
+        )
     try:
         complete_brief = build_complete_brief(request)
         results = generate_templates(complete_brief, max_workers=2)
@@ -505,6 +548,7 @@ class FinalSubmissionRequest(BaseModel):
     user: UserDetails
     project: ProjectDetails
     selected_templates: list[SelectedTemplateDetails] = Field(min_length=1, max_length=20)
+    generated_templates: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
 
     @field_validator("reference_id")
     @classmethod
@@ -531,8 +575,18 @@ class FinalSubmissionRequest(BaseModel):
 
 @app.post("/api/projects/submit")
 def submit_project_api(request: FinalSubmissionRequest):
+    if db is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Firestore is not configured on the backend.",
+        )
+    from firebase_admin import firestore as admin_firestore
+
     with CACHE_LOCK:
         templates = GENERATED_TEMPLATES_CACHE.get(request.session_id)
+
+    if not templates and request.generated_templates:
+        templates = request.generated_templates
 
     if not templates:
         raise HTTPException(
@@ -570,7 +624,7 @@ def submit_project_api(request: FinalSubmissionRequest):
         firestore_payload = {
             "reference_id": request.reference_id,
             "submitted_at": request.submitted_at,
-            "created_at": firestore.SERVER_TIMESTAMP,
+            "created_at": admin_firestore.SERVER_TIMESTAMP,
             "session_id": request.session_id,
             "status": "submitted",
             "user": request.user.model_dump(),
@@ -634,3 +688,144 @@ def submit_project_api(request: FinalSubmissionRequest):
 
 
 print("Final submission + Firestore persistence endpoint is ready.")
+
+
+# ==============================================================================
+# Admin Panel API Endpoints
+# NOTE: Demo-only unauthenticated admin routes for hackathon showcase.
+# Add proper authentication & authorization (e.g., Firebase Auth / JWT + admin
+# role checks) before deploying to a public production environment.
+# ==============================================================================
+
+
+class SummaryGenerateRequest(BaseModel):
+    regenerate: bool = False
+
+
+@app.get("/api/admin/status")
+def admin_status():
+    """Return integration & storage availability without exposing any API secrets."""
+    submissions = list_all_submissions(db=db)
+    stats = compute_dashboard_stats(submissions)
+
+    return {
+        "demo_mode": True,
+        "authenticated": False,
+        "auth_notice": (
+            "Demo-only unauthenticated admin interface. User submission data remains "
+            "restricted to the backend; add authentication before public deployment."
+        ),
+        "backend_status": "healthy",
+        "storage": {
+            "firestore_configured": bool(db),
+            "firestore_message": (
+                "Connected to Cloud Firestore (submission_logs)."
+                if db is not None
+                else (firebase_error or "Firestore is not configured.")
+            ),
+            "local_logs_available": SUBMISSION_LOGS_DIR.is_dir(),
+            "total_submission_count": stats["total_submissions"],
+        },
+        "integrations": {
+            "groq": {
+                "configured": bool(GROQ_API_KEY),
+                "status": "connected" if GROQ_API_KEY else "missing_key",
+                "model": GROQ_MODEL if GROQ_API_KEY else None,
+                "message": (
+                    f"Groq AI is configured and ready using model {GROQ_MODEL}."
+                    if GROQ_API_KEY
+                    else "GROQ_API_KEY is missing in backend environment variables."
+                ),
+            },
+            "gemini": {
+                "configured": bool(GEMINI_API_KEY),
+                "status": "connected" if GEMINI_API_KEY else "missing_key",
+                "model": TEXT_MODEL if GEMINI_API_KEY else None,
+                "message": (
+                    f"Gemini template generation is configured using model {TEXT_MODEL}."
+                    if GEMINI_API_KEY
+                    else "GEMINI_API_KEY is not set in backend environment variables. Template generation is inactive."
+                ),
+            },
+            "summary_generation": {
+                "available": bool(GROQ_API_KEY),
+                "status": "ready" if GROQ_API_KEY else "unavailable",
+                "generated_count": stats["ai_summaries_available"],
+                "total_count": stats["total_submissions"],
+                "message": (
+                    f"{stats['ai_summaries_available']} of {stats['total_submissions']} submissions have AI summaries."
+                    if GROQ_API_KEY
+                    else "Summary generation is unavailable until GROQ_API_KEY is configured."
+                ),
+            },
+        },
+    }
+
+
+@app.get("/api/admin/submissions")
+def admin_list_submissions():
+    """List all submissions from Firestore and/or local submission-logs/ with live stats."""
+    submissions = list_all_submissions(db=db)
+    stats = compute_dashboard_stats(submissions)
+    return {
+        "success": True,
+        "count": len(submissions),
+        "stats": stats,
+        "submissions": submissions,
+    }
+
+
+@app.get("/api/admin/submissions/{reference_id}")
+def admin_get_submission(reference_id: str):
+    """Fetch complete structured details for a single submission."""
+    submission = get_submission_by_reference_id(reference_id, db=db)
+    return {
+        "success": True,
+        "submission": submission,
+    }
+
+
+@app.post("/api/admin/submissions/{reference_id}/summary")
+def admin_generate_submission_summary(
+    reference_id: str,
+    body: SummaryGenerateRequest | None = None,
+):
+    """Generate (or regenerate) a Groq AI summary for a submission."""
+    regenerate = bool(body.regenerate) if body else False
+    return generate_and_store_summary(
+        reference_id,
+        db=db,
+        groq_api_key=GROQ_API_KEY,
+        groq_model=GROQ_MODEL,
+        regenerate=regenerate,
+    )
+
+
+@app.get("/api/admin/submissions/{reference_id}/images/{filename}")
+def admin_get_submission_image(reference_id: str, filename: str):
+    """Safely serve a generated design image from submission-logs/<reference_id>/images/."""
+    image_path = resolve_submission_image_path(reference_id, filename)
+    media_types = {
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }
+    media_type = media_types.get(image_path.suffix.lower(), "application/octet-stream")
+    return FileResponse(path=image_path, media_type=media_type)
+
+
+@app.get("/api/admin/submissions/{reference_id}/templates/{template_id}/preview")
+def admin_get_generated_template_preview(reference_id: str, template_id: str):
+    """Serve stored HTML design preview from Firestore generated_templates subcollection."""
+    html_content = get_firestore_template_html(reference_id, template_id, db=db)
+    return HTMLResponse(content=html_content)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run(app, host="0.0.0.0", port=port)

@@ -33,6 +33,9 @@ export function ProjectProvider({ children }) {
   const [selectedTemplates, setSelectedTemplates] = useState(
     Array.isArray(saved?.selectedTemplates) ? saved.selectedTemplates : []
   );
+  const [generatedTemplates, setGeneratedTemplates] = useState(
+    Array.isArray(saved?.generatedTemplates) ? saved.generatedTemplates : []
+  );
   const [contactInfo, setContactInfo] = useState(
     saved?.contactInfo ?? {
       fullName: '',
@@ -55,6 +58,7 @@ export function ProjectProvider({ children }) {
           answers,
           currentQuestionIndex,
           selectedTemplates,
+          generatedTemplates,
           contactInfo,
           submissionResult,
         })
@@ -68,6 +72,7 @@ export function ProjectProvider({ children }) {
     answers,
     currentQuestionIndex,
     selectedTemplates,
+    generatedTemplates,
     contactInfo,
     submissionResult,
   ]);
@@ -121,6 +126,7 @@ export function ProjectProvider({ children }) {
     setAnswers({});
     setCurrentQuestionIndex(0);
     setSelectedTemplates([]);
+    setGeneratedTemplates([]);
     setContactInfo({ fullName: '', email: '', notes: '' });
     setSubmissionResult(null);
     try {
@@ -137,6 +143,7 @@ export function ProjectProvider({ children }) {
     currentQuestionIndex,
     totalQuestions: MOCK_QUESTIONS.length,
     selectedTemplates,
+    generatedTemplates,
     selectedTemplate: selectedTemplates[0] || null,
     contactInfo,
     submissionResult,
@@ -145,6 +152,7 @@ export function ProjectProvider({ children }) {
     saveAnswer,
     setCurrentQuestionIndex,
     setSelectedTemplates,
+    setGeneratedTemplates,
     toggleTemplateSelection,
     updateContactInfo,
     setSubmissionResult,

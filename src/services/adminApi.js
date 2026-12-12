@@ -1,0 +1,81 @@
+import { apiFetchJson, resolveApiAssetUrl } from '../config/api';
+import { MOCK_QUESTIONS } from '../mock/questions';
+
+export function resolveBackendUrl(path) {
+  return resolveApiAssetUrl(path);
+}
+
+export async function fetchAdminSubmissions() {
+  return apiFetchJson('/api/admin/submissions');
+}
+
+export async function fetchAdminSubmission(referenceId) {
+  return apiFetchJson(`/api/admin/submissions/${encodeURIComponent(referenceId)}`);
+}
+
+export async function generateSubmissionSummary(referenceId, { regenerate = false } = {}) {
+  return apiFetchJson(
+    `/api/admin/submissions/${encodeURIComponent(referenceId)}/summary`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ regenerate }),
+    }
+  );
+}
+
+export async function fetchAdminStatus() {
+  return apiFetchJson('/api/admin/status');
+}
+
+const OPTION_LABEL_MAP = MOCK_QUESTIONS.reduce((acc, question) => {
+  if (Array.isArray(question.options)) {
+    acc[question.id] = question.options.reduce((optMap, opt) => {
+      optMap[opt.value] = opt.label;
+      return optMap;
+    }, {});
+  }
+  return acc;
+}, {});
+
+export function formatCategoryLabel(value) {
+  if (!value) return 'Not provided';
+  return OPTION_LABEL_MAP.website_category?.[value] || value;
+}
+
+export function formatVisualStyleLabel(value) {
+  if (!value) return 'Not provided';
+  return OPTION_LABEL_MAP.visual_style?.[value] || value;
+}
+
+export function formatFeatureLabel(value) {
+  if (!value) return '';
+  return OPTION_LABEL_MAP.core_features?.[value] || value;
+}
+
+export function formatSubmissionDate(isoString, { includeTime = false } = {}) {
+  if (!isoString) return 'Not provided';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+
+  if (includeTime) {
+    return date.toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  return date.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function valueOrNotProvided(value) {
+  if (value === null || value === undefined) return 'Not provided';
+  const text = String(value).trim();
+  return text ? text : 'Not provided';
+}

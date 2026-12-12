@@ -1,5 +1,5 @@
+import { apiFetchJson } from '../config/api';
 import { MOCK_QUESTIONS } from '../mock/questions';
-import { MOCK_TEMPLATES } from '../mock/templates';
 import { recordSubmissionLog } from '../logs/submissionLogger';
 
 const SIMULATED_DELAY_MS = 280;
@@ -165,33 +165,15 @@ export async function generateTemplates({
   projectIdea,
   answers = {},
 } = {}) {
-  const apiUrl = import.meta.env.VITE_API_URL;
-
-  if (!apiUrl) {
-    throw new Error('Backend URL is missing. Set VITE_API_URL in your .env file.');
-  }
-
   try {
-    const response = await fetch(
-      `${apiUrl.replace(/\/$/, '')}/api/templates/generate`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          session_id: sessionId,
-          project_idea: projectIdea,
-          answers,
-        }),
-      }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.detail || `Backend request failed (${response.status}).`);
-    }
+    const data = await apiFetchJson('/api/templates/generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        session_id: sessionId,
+        project_idea: projectIdea,
+        answers,
+      }),
+    });
 
     if (!data.success || !Array.isArray(data.templates)) {
       throw new Error('Invalid template response from backend.');
@@ -239,19 +221,18 @@ export async function selectTemplate({
 
 
 /**
- * Simulates final project brief submission.
- * Future backend integration: POST /api/projects/:sessionId/submit
+ * Submits the final project brief to the FastAPI backend (/api/projects/submit)
+ * for persistent Firestore storage (and generated HTML template archival).
  */
 export async function submitFinalProject({
   sessionId,
   projectIdea,
-  answers,
+  answers = {},
   selectedTemplates = [],
   selectedTemplate = null,
+  generatedTemplates = [],
   contactInfo,
 }) {
-  await delay(380);
-
   if (!contactInfo?.fullName?.trim() || !contactInfo?.email?.trim()) {
     throw new Error('Full name and email address are required before submitting.');
   }
@@ -270,28 +251,110 @@ export async function submitFinalProject({
   const referenceCode = `BR-${new Date().getFullYear()}-${Math.floor(
     1000 + Math.random() * 9000
   )}`;
+  const submittedAt = new Date().toISOString();
+  const resolvedSessionId = sessionId || `br_${Date.now().toString(36)}`;
 
-    const submissionRecord = {
-      status: 'submitted',
-      isMockSubmission: true,
-      referenceId: referenceCode,
-      sessionId: sessionId || 'mock-session',
-      submittedAt: new Date().toISOString(),
+  const payload = {
+    session_id: resolvedSessionId,
+    reference_id: referenceCode,
+    submitted_at: submittedAt,
+    user: {
+      full_name: contactInfo.fullName.trim(),
+      email: contactInfo.email.trim(),
+      notes: (contactInfo.notes || '').trim(),
+    },
+    project: {
+      project_name: (answers.project_name || 'Untitled Project').trim() || 'Untitled Project',
+      website_category: answers.website_category || '',
+      original_idea: projectIdea || '',
+      target_audience: answers.target_audience || '',
+      visual_style: answers.visual_style || '',
+      color_scheme: {
+        name: answers.color_scheme?.name || 'Custom Palette',
+        primary: answers.color_scheme?.primary || '#3B5BDB',
+        secondary: answers.color_scheme?.secondary || '#EEF2FF',
+      },
+      selected_features: Array.isArray(answers.core_features)
+        ? answers.core_features
+        : [],
+    },
+    selected_templates: templatesList.map((tpl) => {
+      const previewImg = tpl.previewImage || '';
+      const fileName = previewImg ? previewImg.split('/').pop() : '';
+      return {
+        id: tpl.id,
+        name: tpl.name || 'Custom Design',
+        style: tpl.style || tpl.styleTag || '',
+        image_file: fileName,
+        local_image_path: fileName ? `./images/${fileName}` : '',
+        source_image_path: previewImg,
+      };
+    }),
+    generated_templates: Array.isArray(generatedTemplates)
+      ? generatedTemplates
+          .filter((tpl) => tpl && typeof tpl.html === 'string' && tpl.html.length > 0)
+          .map((tpl, idx) => ({
+            id: tpl.id ?? idx + 1,
+            name: tpl.name || `Template ${idx + 1}`,
+            style: tpl.style || tpl.styleTag || '',
+            description: tpl.description || '',
+            html: tpl.html,
+          }))
+      : [],
+  };
+
+  try {
+    const backendResult = await apiFetchJson('/api/projects/submit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    return {
+      status: backendResult.status || 'submitted',
+      isMockSubmission: false,
+      referenceId: backendResult.reference_id || referenceCode,
+      sessionId: backendResult.session_id || resolvedSessionId,
+      submittedAt,
       projectIdea,
       answers,
       selectedTemplate: templatesList[0],
       selectedTemplates: templatesList,
       contactInfo,
+      storage_type: backendResult.storage_type || 'firestore',
+      uploaded_template_count: backendResult.uploaded_template_count || 0,
+      firestoreSave: {
+        savedToFirestore: backendResult.storage_type === 'firestore',
+        collection: backendResult.firestore_collection || 'submission_logs',
+        documentId: backendResult.reference_id || referenceCode,
+      },
+      message: backendResult.message,
     };
+  } catch (error) {
+    // Allow local dev fallback only if running Vite dev server without backend Firebase credentials.
+    if (import.meta.env.DEV && /firestore is not configured/i.test(error?.message || '')) {
+      const fallbackRecord = {
+        status: 'submitted',
+        isMockSubmission: true,
+        referenceId: referenceCode,
+        sessionId: resolvedSessionId,
+        submittedAt,
+        projectIdea,
+        answers,
+        selectedTemplate: templatesList[0],
+        selectedTemplates: templatesList,
+        contactInfo,
+      };
+      const { logEntry, diskSave, firestoreSave } = await recordSubmissionLog(fallbackRecord);
+      return {
+        ...fallbackRecord,
+        isMockSubmission: !firestoreSave?.savedToFirestore,
+        logEntry,
+        diskSave,
+        firestoreSave,
+      };
+    }
 
-    const { logEntry, diskSave, firestoreSave } = await recordSubmissionLog(submissionRecord);
-
-    return {
-      ...submissionRecord,
-      isMockSubmission: !firestoreSave?.savedToFirestore,
-      logEntry,
-      diskSave,
-      firestoreSave,
-    };
+    throw error;
   }
+}
 

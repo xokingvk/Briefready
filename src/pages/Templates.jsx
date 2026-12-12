@@ -22,11 +22,13 @@ export default function Templates() {
     projectIdea,
     answers,
     selectedTemplates,
+    generatedTemplates,
+    setGeneratedTemplates,
     toggleTemplateSelection,
   } = useProject();
 
-  const [templates, setTemplates] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [templates, setTemplates] = useState(generatedTemplates || []);
+  const [loading, setLoading] = useState(generatedTemplates.length === 0);
   const [error, setError] = useState('');
   const [selectionError, setSelectionError] = useState('');
   const [previewTemplate, setPreviewTemplate] = useState(null);
@@ -41,7 +43,9 @@ export default function Templates() {
   projectIdea,
   answers,
    });
-      setTemplates(response.templates || []);
+      const generated = response.templates || [];
+      setTemplates(generated);
+      setGeneratedTemplates(generated);
     } catch (err) {
       setError(err.message || 'Unable to load homepage templates.');
     } finally {
@@ -52,6 +56,12 @@ export default function Templates() {
 useEffect(() => {
   if (!projectIdea) {
     setError('Project description is missing. Please complete the questionnaire.');
+    setLoading(false);
+    return;
+  }
+
+  if (generatedTemplates.length > 0) {
+    setTemplates(generatedTemplates);
     setLoading(false);
     return;
   }

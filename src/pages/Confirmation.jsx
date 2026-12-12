@@ -35,6 +35,7 @@ export default function Confirmation() {
     projectIdea,
     answers,
     selectedTemplates,
+    generatedTemplates,
     contactInfo,
     submissionResult,
     updateContactInfo,
@@ -88,6 +89,7 @@ export default function Confirmation() {
         projectIdea,
         answers,
         selectedTemplates,
+        generatedTemplates,
         contactInfo,
       });
       setSubmissionResult(result);
@@ -156,9 +158,10 @@ export default function Confirmation() {
                 </span>
               </div>
               <div className="mt-2 border-t border-[#E6E8EC] pt-2 text-[11px] text-[#6E747E]">
-                {submissionResult.firestoreSave?.savedToFirestore
-                  ? 'Your brief has been saved to Cloud Firestore and is ready for review.'
-                  : 'Your brief has been recorded locally and is ready for review.'}
+                {submissionResult.storage_type === 'firestore' ||
+                submissionResult.firestoreSave?.savedToFirestore
+                  ? 'Your brief and generated designs have been saved to Cloud Firestore and are ready for review.'
+                  : 'Your brief has been recorded and is ready for review.'}
               </div>
             </div>
 
@@ -335,15 +338,28 @@ export default function Confirmation() {
                         className="flex flex-col gap-3 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-3.5"
                       >
                         <div className="overflow-hidden rounded-md border border-[#E6E8EC] bg-[#F4F5F7]">
-                          <img
-                            src={template.previewImage}
-                            alt={`${template.name} preview`}
-                            className="aspect-[16/10] w-full object-cover"
-                          />
+                          {template.html ? (
+                            <iframe
+                              title={`${template.name} preview`}
+                              srcDoc={template.html}
+                              sandbox="allow-scripts"
+                              className="aspect-[16/10] w-full border-0 pointer-events-none bg-white"
+                            />
+                          ) : template.previewImage ? (
+                            <img
+                              src={template.previewImage}
+                              alt={`${template.name} preview`}
+                              className="aspect-[16/10] w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex aspect-[16/10] items-center justify-center text-xs text-[#6E747E]">
+                              Generated Design Reference
+                            </div>
+                          )}
                         </div>
                         <div>
                           <span className="inline-block rounded-md bg-[#EEF2FF] px-2 py-0.5 text-[11px] font-medium text-[#3B5BDB]">
-                            {template.styleTag}
+                            {template.style || template.styleTag || 'Custom Design'}
                           </span>
                           <h3 className="mt-1.5 text-sm font-semibold text-[#1C1E21]">
                             {template.name}

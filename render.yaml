@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: briefready-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r BACKEND/requirements.txt
+    startCommand: uvicorn BACKEND.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: FRONTEND_ORIGINS
+        sync: false
+

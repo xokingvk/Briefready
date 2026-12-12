@@ -1,0 +1,379 @@
+import { motion } from 'framer-motion';
+import {
+  ArrowLeft,
+  Check,
+  FileText,
+  Image as ImageIcon,
+  Layers,
+  ListChecks,
+  Palette,
+  User,
+} from 'lucide-react';
+import {
+  formatCategoryLabel,
+  formatFeatureLabel,
+  formatSubmissionDate,
+  formatVisualStyleLabel,
+  valueOrNotProvided,
+} from '../../services/adminApi';
+import AISummary from './AISummary';
+import ImageGallery from './ImageGallery';
+
+function DetailField({ label, value, mono = false, fullWidth = false }) {
+  const display = valueOrNotProvided(value);
+  const isMissing = display === 'Not provided';
+
+  return (
+    <div className={fullWidth ? 'sm:col-span-2' : ''}>
+      <dt className="text-xs font-medium text-[#6E747E]">{label}</dt>
+      <dd
+        className={`mt-1 text-sm ${
+          isMissing
+            ? 'text-[#8B929C] italic'
+            : `font-medium text-[#1C1E21] ${mono ? 'font-mono text-xs' : ''}`
+        }`}
+      >
+        {display}
+      </dd>
+    </div>
+  );
+}
+
+function ColorSwatchField({ label, hex, paletteName }) {
+  const cleanHex = hex && String(hex).trim();
+
+  return (
+    <div>
+      <dt className="text-xs font-medium text-[#6E747E]">{label}</dt>
+      <dd className="mt-1.5">
+        {cleanHex ? (
+          <div className="inline-flex items-center gap-2.5 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] px-3 py-2">
+            <span
+              className="h-6 w-6 shrink-0 rounded-md border border-black/15"
+              style={{ backgroundColor: cleanHex }}
+            />
+            <div>
+              <p className="font-mono text-xs font-medium text-[#1C1E21]">{cleanHex}</p>
+              {paletteName && (
+                <p className="text-[11px] text-[#6E747E]">{paletteName}</p>
+              )}
+            </div>
+          </div>
+        ) : (
+          <span className="text-sm italic text-[#8B929C]">Not provided</span>
+        )}
+      </dd>
+    </div>
+  );
+}
+
+export default function SubmissionDetails({
+  submission,
+  groqConfigured = true,
+  onBack,
+  onSummaryUpdated,
+}) {
+  const user = submission.user || {};
+  const project = submission.project || {};
+  const colors = project.color_scheme || {};
+  const features = Array.isArray(project.selected_features)
+    ? project.selected_features
+    : [];
+  const selectedTemplates = Array.isArray(submission.selected_templates)
+    ? submission.selected_templates
+    : [];
+  const images = Array.isArray(submission.images) ? submission.images : [];
+  const generatedTemplates = Array.isArray(submission.generated_templates)
+    ? submission.generated_templates
+    : [];
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.22 }}
+      className="space-y-6"
+    >
+      {/* Top breadcrumb / back bar */}
+      <div className="flex flex-col justify-between gap-3 rounded-xl border border-[#E6E8EC] bg-white p-5 sm:flex-row sm:items-center">
+        <div className="flex items-start gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="mt-0.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D9DCE2] bg-white px-3 py-1.5 text-xs font-medium text-[#1C1E21] transition-colors hover:bg-[#FAFAF8]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Back
+          </button>
+
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold text-[#1C1E21] sm:text-xl">
+                {valueOrNotProvided(project.project_name)}
+              </h2>
+              <span className="rounded-md border border-[#E2E4E9] bg-[#FAFAF8] px-2 py-0.5 font-mono text-xs font-medium text-[#1C1E21]">
+                {submission.reference_id}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-[#6E747E]">
+              Submitted {formatSubmissionDate(submission.submitted_at, { includeTime: true })}
+              {submission.source ? ` · Source: ${submission.source}` : ''}
+            </p>
+          </div>
+        </div>
+
+        <span className="inline-flex w-fit items-center rounded-md bg-[#EEF2FF] px-2.5 py-1 text-xs font-medium text-[#3B5BDB]">
+          {formatCategoryLabel(project.website_category)}
+        </span>
+      </div>
+
+      {/* Groq AI Summary Section */}
+      <AISummary
+        referenceId={submission.reference_id}
+        aiSummary={submission.ai_summary}
+        groqConfigured={groqConfigured}
+        onSummaryUpdated={(nextSummary) =>
+          onSummaryUpdated?.(submission.reference_id, nextSummary)
+        }
+      />
+
+      {/* A. User Information & B. Project Overview */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* A. User Information */}
+        <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+          <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
+            <User className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+            <h3 className="text-base font-semibold text-[#1C1E21]">
+              User Information
+            </h3>
+          </div>
+
+          <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <DetailField label="Name" value={user.full_name} />
+            <DetailField label="Email" value={user.email} />
+            <DetailField label="Reference ID" value={submission.reference_id} mono />
+            <DetailField
+              label="Submission Date"
+              value={formatSubmissionDate(submission.submitted_at, { includeTime: true })}
+            />
+            <DetailField label="Additional Notes" value={user.notes} fullWidth />
+          </dl>
+        </section>
+
+        {/* B. Project Overview */}
+        <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+          <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
+            <FileText className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+            <h3 className="text-base font-semibold text-[#1C1E21]">
+              Project Overview
+            </h3>
+          </div>
+
+          <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <DetailField label="Project Name" value={project.project_name} />
+            <DetailField
+              label="Website Category"
+              value={
+                project.website_category
+                  ? formatCategoryLabel(project.website_category)
+                  : ''
+              }
+            />
+            <DetailField
+              label="Original Project Idea"
+              value={project.original_idea}
+              fullWidth
+            />
+            <DetailField
+              label="Target Audience"
+              value={project.target_audience}
+              fullWidth
+            />
+            <DetailField
+              label="Project Goal"
+              value={project.project_goal}
+              fullWidth
+            />
+          </dl>
+        </section>
+      </div>
+
+      {/* C. Design Requirements & D. Selected Features */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* C. Design Requirements */}
+        <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+          <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
+            <Palette className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+            <h3 className="text-base font-semibold text-[#1C1E21]">
+              Design Requirements
+            </h3>
+          </div>
+
+          <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <DetailField
+              label="Visual Style"
+              value={
+                project.visual_style ? formatVisualStyleLabel(project.visual_style) : ''
+              }
+              fullWidth
+            />
+            <ColorSwatchField
+              label="Primary Colour"
+              hex={colors.primary}
+              paletteName={colors.name}
+            />
+            <ColorSwatchField
+              label="Secondary Colour"
+              hex={colors.secondary}
+              paletteName={colors.name}
+            />
+            <DetailField
+              label="Other Design Preferences"
+              value={project.other_preferences}
+              fullWidth
+            />
+          </dl>
+        </section>
+
+        {/* D. Selected Features */}
+        <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+          <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
+            <ListChecks className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+            <h3 className="text-base font-semibold text-[#1C1E21]">
+              Selected Features
+            </h3>
+          </div>
+
+          {features.length > 0 ? (
+            <ul className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {features.map((feat) => (
+                <li
+                  key={feat}
+                  className="flex items-center gap-2 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] px-3 py-2 text-xs font-medium text-[#1C1E21]"
+                >
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm bg-[#EEF2FF] text-[#3B5BDB]">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                  </span>
+                  <span>{formatFeatureLabel(feat)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-4 text-sm italic text-[#8B929C]">Not provided</p>
+          )}
+        </section>
+      </div>
+
+      {/* E. Generated Design Images */}
+      <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+        <div className="mb-4 flex items-center justify-between border-b border-[#F0F1F4] pb-3">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+            <h3 className="text-base font-semibold text-[#1C1E21]">
+              Generated Design Images
+            </h3>
+          </div>
+          <span className="text-xs text-[#6E747E]">
+            {images.length > 0
+              ? `${images.length} ${images.length === 1 ? 'image' : 'images'} in submission folder`
+              : generatedTemplates.length > 0
+                ? `${generatedTemplates.length} generated designs stored in Firestore`
+                : '0 images'}
+          </span>
+        </div>
+
+        <ImageGallery
+          images={images}
+          selectedTemplates={selectedTemplates}
+          generatedTemplates={generatedTemplates}
+        />
+      </section>
+
+      {/* F. Complete Requirements & Selected Template References */}
+      <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+        <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
+          <Layers className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+          <h3 className="text-base font-semibold text-[#1C1E21]">
+            Complete Requirements &amp; Selected Templates
+          </h3>
+        </div>
+
+        <div className="mt-4 space-y-6">
+          {/* Structured Requirement Breakdown */}
+          <div className="grid grid-cols-1 gap-4 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-4 sm:grid-cols-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
+                Project Scope
+              </p>
+              <p className="mt-1 text-sm font-medium text-[#1C1E21]">
+                {valueOrNotProvided(project.project_name)}
+              </p>
+              <p className="mt-0.5 text-xs text-[#555B64]">
+                Category: {project.website_category ? formatCategoryLabel(project.website_category) : 'Not provided'}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
+                Visual Direction
+              </p>
+              <p className="mt-1 text-sm font-medium text-[#1C1E21]">
+                {project.visual_style ? formatVisualStyleLabel(project.visual_style) : 'Not provided'}
+              </p>
+              <p className="mt-0.5 text-xs text-[#555B64]">
+                Palette: {valueOrNotProvided(colors.name)}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
+                Submission Status
+              </p>
+              <p className="mt-1 text-sm font-medium capitalize text-[#1C1E21]">
+                {valueOrNotProvided(submission.status)}
+              </p>
+              <p className="mt-0.5 text-xs text-[#555B64]">
+                Features requested: {features.length}
+              </p>
+            </div>
+          </div>
+
+          {/* Selected Templates List */}
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6E747E]">
+              Selected Homepage References ({selectedTemplates.length})
+            </h4>
+
+            {selectedTemplates.length > 0 ? (
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {selectedTemplates.map((tpl, idx) => (
+                  <div
+                    key={`${tpl.id || tpl.name}-${idx}`}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] px-4 py-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-[#1C1E21]">
+                        {valueOrNotProvided(tpl.name)}
+                      </p>
+                      <p className="truncate text-xs text-[#555B64]">
+                        Style: {valueOrNotProvided(tpl.style)}
+                      </p>
+                    </div>
+                    {tpl.image_file && (
+                      <span className="shrink-0 rounded border border-[#E2E4E9] bg-white px-2 py-0.5 font-mono text-[11px] text-[#6E747E]">
+                        {tpl.image_file}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 text-sm italic text-[#8B929C]">Not provided</p>
+            )}
+          </div>
+        </div>
+      </section>
+    </motion.div>
+  );
+}
+

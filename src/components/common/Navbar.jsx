@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Menu, X } from 'lucide-react';
+import { LayoutDashboard, Menu, X } from 'lucide-react';
 import Logo from './Logo';
 
 const NAV_LINKS = [
@@ -66,7 +67,15 @@ export default function Navbar({ onGetStarted }) {
           ))}
         </nav>
 
-        <div className="hidden items-center md:flex">
+        <div className="hidden items-center gap-2.5 md:flex">
+          <Link
+            to="/admin"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-transparent px-3 py-2 text-sm font-medium text-[#555B64] transition-colors hover:border-[#E2E4E9] hover:bg-white hover:text-[#1C1E21] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB]"
+          >
+            <LayoutDashboard className="h-3.5 w-3.5 text-[#3B5BDB]" aria-hidden="true" />
+            Admin
+          </Link>
+
           <motion.button
             type="button"
             onClick={handleGetStartedClick}
@@ -105,6 +114,14 @@ export default function Navbar({ onGetStarted }) {
                 {link.label}
               </a>
             ))}
+            <Link
+              to="/admin"
+              onClick={() => setMobileMenuOpen(false)}
+              className="inline-flex items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-[#555B64] transition-colors hover:bg-[#F0F1F4] hover:text-[#1C1E21]"
+            >
+              <LayoutDashboard className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+              Admin
+            </Link>
             <button
               type="button"
               onClick={handleGetStartedClick}
