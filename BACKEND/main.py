@@ -369,21 +369,38 @@ print("Firestore template storage helper is ready.")
 
 app = FastAPI(title="BriefReady Gemini + Firebase API", version="2.0.0")
 
-# Set FRONTEND_ORIGINS on Render to your Vercel URL(s), comma-separated.
-# Localhost is included by default for local development when FRONTEND_ORIGINS is unset.
-frontend_origins = os.getenv(
-    "FRONTEND_ORIGINS",
-    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5175,http://127.0.0.1:5175,http://localhost:4173,http://127.0.0.1:4173"
-)
-allowed_origins = [origin.strip().rstrip("/") for origin in frontend_origins.split(",") if origin.strip() and origin.strip() != "*"]
+# Production Vercel origin + local Vite development origins.
+# Additional comma-separated origins can be supplied via FRONTEND_ORIGINS on Render.
+DEFAULT_ALLOWED_ORIGINS = [
+    "https://briefready-teal-xi.vercel.app",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5175",
+    "http://127.0.0.1:5175",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+
+
+def _parse_allowed_origins(raw_value: str | None) -> list[str]:
+    origins = list(DEFAULT_ALLOWED_ORIGINS)
+    if raw_value:
+        for token in re.split(r"[,\s]+", raw_value.strip()):
+            cleaned = token.strip().strip("\"'").rstrip("/")
+            if cleaned and cleaned != "*" and cleaned not in origins:
+                origins.append(cleaned)
+    return origins
+
+
+allowed_origins = _parse_allowed_origins(os.getenv("FRONTEND_ORIGINS"))
 frontend_origin_regex = os.getenv("FRONTEND_ORIGIN_REGEX", "").strip() or None
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_origin_regex=frontend_origin_regex,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
 )
 
 # Temporary cache for the five generated templates, keyed by frontend session_id.
