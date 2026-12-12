@@ -1,3 +1,4 @@
+
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { buildSupabasePayload } from './supabaseMapper';
@@ -14,15 +15,41 @@ export function getSubmissionLogs() {
   }
 }
 
-async function saveSubmissionToFirestore(userLog, submission) {
-  const firestorePayload = {
-    ...userLog,
-    session_id: String(submission.sessionId || 'mock-session'),
-    status: String(submission.status || 'submitted'),
-    created_at: serverTimestamp(),
-  };
+// Remove undefined values before sending data to Firestore.
+function removeUndefined(value) {
+  if (Array.isArray(value)) {
+    return value.map(removeUndefined);
+  }
 
-  await setDoc(doc(db, FIRESTORE_COLLECTION, userLog.reference_id), firestorePayload);
+  if (value && typeof value === 'object' &&
+      !(value instanceof Date) &&
+      typeof value !== 'function') {
+    const cleaned = {};
+
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) {
+        cleaned[key] = removeUndefined(item);
+      }
+    }
+
+    return cleaned;
+  }
+
+  return value;
+}
+
+async function saveSubmissionToFirestore(userLog, submission) {
+  const firestorePayload = removeUndefined({
+    ...userLog,
+    session_id: String(submission?.sessionId || 'mock-session'),
+    status: String(submission?.status || 'submitted'),
+    created_at: serverTimestamp(),
+  });
+
+  await setDoc(
+    doc(db, FIRESTORE_COLLECTION, userLog.reference_id),
+    firestorePayload
+  );
 
   return {
     savedToFirestore: true,
@@ -32,11 +59,6 @@ async function saveSubmissionToFirestore(userLog, submission) {
   };
 }
 
-/**
- * Records the submitted user details and selected template images to Cloud
- * Firestore (`submission_logs/<referenceId>`), plus local dev log files
- * (`submission-logs/<referenceId>/`), browser console, and localStorage.
- */
 export async function recordSubmissionLog(submission) {
   const userLog = buildSupabasePayload(submission);
 
@@ -47,7 +69,7 @@ export async function recordSubmissionLog(submission) {
     const next = [userLog, ...existing].slice(0, 25);
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Ignore storage errors
+    // Ignore local storage errors.
   }
 
   let firestoreSave = {
@@ -56,19 +78,18 @@ export async function recordSubmissionLog(submission) {
     documentId: userLog.reference_id,
     error: null,
   };
+
   try {
     firestoreSave = await saveSubmissionToFirestore(userLog, submission);
+    console.info('[BriefReady] Firestore save successful:', firestoreSave);
   } catch (error) {
-    console.error('[BriefReady] Failed to save submission log to Firestore:', error);
-    firestoreSave = {
-      savedToFirestore: false,
-      collection: FIRESTORE_COLLECTION,
-      documentId: userLog.reference_id,
-      error: error?.message || 'Failed to save submission log to Firestore.',
-    };
+    console.error('[BriefReady] Firestore save failed:', error);
+
+    firestoreSave.error = error?.message || 'Firestore save failed.';
   }
 
   let diskSave = { savedToDisk: false, folder: null, files: [] };
+
   if (import.meta.env.DEV) {
     try {
       const response = await fetch('/__submission-log', {
@@ -76,11 +97,12 @@ export async function recordSubmissionLog(submission) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(userLog),
       });
+
       if (response.ok) {
         diskSave = await response.json();
       }
     } catch {
-      // Non-fatal fallback outside Vite dev server
+      // Non-fatal fallback.
     }
   }
 
