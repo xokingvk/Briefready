@@ -2,12 +2,14 @@
  * Centralized API configuration for BriefReady.
  *
  * Production (Vercel):
- *   Requires VITE_API_BASE_URL (e.g. https://your-backend.onrender.com).
+ *   Reads VITE_API_BASE_URL (https://briefready-1-av7j.onrender.com).
  *   Never falls back to localhost in production builds.
  *
  * Development (Vite):
  *   Uses VITE_API_BASE_URL when provided, or relative '/api' via Vite proxy.
  */
+
+const PRODUCTION_BACKEND_URL = 'https://briefready-1-av7j.onrender.com';
 
 const RAW_ENV_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ||
@@ -26,13 +28,11 @@ export function getApiBaseUrl() {
     return '';
   }
 
-  throw new Error(
-    'Backend API URL is not configured. Set VITE_API_BASE_URL in your Vercel project environment variables and redeploy.'
-  );
+  return PRODUCTION_BACKEND_URL;
 }
 
 export function isApiConfigured() {
-  return Boolean(RAW_ENV_BASE_URL) || Boolean(import.meta.env.DEV);
+  return Boolean(RAW_ENV_BASE_URL) || Boolean(import.meta.env.DEV) || Boolean(PRODUCTION_BACKEND_URL);
 }
 
 export function buildApiUrl(path) {
