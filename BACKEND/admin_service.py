@@ -624,15 +624,15 @@ def _list_submission_images(
         return []
 
     resolved_images_dir = images_dir.resolve()
-    title_by_file: dict[str, str] = {}
-    style_by_file: dict[str, str] = {}
+    meta_by_file: dict[str, dict[str, Any]] = {}
     for tpl in templates:
         if not isinstance(tpl, dict):
             continue
-        fname = _safe_str(tpl.get("image_file")) or Path(_safe_str(tpl.get("local_image_path"))).name
-        if fname:
-            title_by_file[fname] = _safe_str(tpl.get("name")) or fname
-            style_by_file[fname] = _safe_str(tpl.get("style"))
+        fname = _safe_str(tpl.get("image_file")) or Path(
+            _safe_str(tpl.get("local_image_path"))
+        ).name
+        if fname and fname not in meta_by_file:
+            meta_by_file[fname] = tpl
 
     items: list[dict[str, Any]] = []
     for entry in sorted(images_dir.iterdir(), key=lambda p: p.name.lower()):
@@ -646,12 +646,24 @@ def _list_submission_images(
         except HTTPException:
             continue
 
+        meta = meta_by_file.get(safe_name, {})
+        tpl_id = _safe_str(meta.get("id"))
+        tpl_name = _safe_str(meta.get("name")) or safe_name
+        tpl_style = _safe_str(meta.get("style"))
+        tpl_desc = _safe_str(meta.get("description"))
+        url = f"/api/admin/submissions/{reference_id}/images/{safe_name}"
+
         items.append(
             {
                 "filename": safe_name,
-                "title": title_by_file.get(safe_name, safe_name),
-                "style": style_by_file.get(safe_name, ""),
-                "url": f"/api/admin/submissions/{reference_id}/images/{safe_name}",
+                "template_id": tpl_id,
+                "template_name": tpl_name,
+                "template_filename": safe_name,
+                "template_description": tpl_desc,
+                "title": tpl_name,
+                "style": tpl_style,
+                "url": url,
+                "image_url": url,
                 "size_bytes": entry.stat().st_size,
             }
         )
@@ -687,14 +699,24 @@ def _list_local_generated_templates(
             continue
 
         meta = meta_by_id.get(tpl_id, {})
+        tpl_name = _safe_str(meta.get("name")) or f"Template {tpl_id}"
+        tpl_style = _safe_str(meta.get("style"))
+        tpl_desc = _safe_str(meta.get("description"))
+        preview_url = f"/api/admin/submissions/{reference_id}/templates/{tpl_id}/preview"
+
         items.append(
             {
                 "id": tpl_id,
-                "name": _safe_str(meta.get("name")) or f"Template {tpl_id}",
-                "style": _safe_str(meta.get("style")),
-                "description": _safe_str(meta.get("description")),
+                "template_id": tpl_id,
+                "name": tpl_name,
+                "template_name": tpl_name,
+                "template_filename": entry.name,
+                "style": tpl_style,
+                "description": tpl_desc,
+                "template_description": tpl_desc,
                 "size_bytes": entry.stat().st_size,
-                "preview_url": f"/api/admin/submissions/{reference_id}/templates/{tpl_id}/preview",
+                "preview_url": preview_url,
+                "preview_available": True,
             }
         )
     return items
@@ -772,27 +794,122 @@ def _build_normalized_submission(reference_id: str, local_dir: Path) -> dict[str
         reference_id,
         [*selected_templates, *(combined.get("generated_templates") or [])],
     )
-    image_url_by_file = {img["filename"]: img["url"] for img in images}
+    image_by_file = {img["filename"]: img for img in images}
+    gen_by_id = {str(gen["id"]): gen for gen in generated_templates}
+    gen_by_name = {
+        _safe_str(gen.get("name")).lower(): gen
+        for gen in generated_templates
+        if _safe_str(gen.get("name"))
+    }
+
+    selected_id_set = {
+        _safe_str(t.get("id"))
+        for t in selected_templates
+        if isinstance(t, dict) and t.get("id") not in (None, "")
+    }
+    selected_name_set = {
+        _safe_str(t.get("name")).lower()
+        for t in selected_templates
+        if isinstance(t, dict) and _safe_str(t.get("name"))
+    }
+    selected_file_set = {
+        _safe_str(t.get("image_file")) or Path(_safe_str(t.get("local_image_path"))).name
+        for t in selected_templates
+        if isinstance(t, dict)
+    }
+    selected_file_set.discard("")
+
+    # Enrich images with preview_url (when HTML template exists) and is_selected flag.
+    for img in images:
+        matched_gen = None
+        if img.get("template_id") and str(img["template_id"]) in gen_by_id:
+            matched_gen = gen_by_id[str(img["template_id"])]
+        else:
+            stem_match = re.match(r"^template-(.+)\.[^.]+$", img["filename"])
+            if stem_match and stem_match.group(1) in gen_by_id:
+                matched_gen = gen_by_id[stem_match.group(1)]
+            elif _safe_str(img.get("template_name")).lower() in gen_by_name:
+                matched_gen = gen_by_name[_safe_str(img.get("template_name")).lower()]
+
+        if matched_gen:
+            img["template_id"] = img["template_id"] or matched_gen["id"]
+            img["template_name"] = img["template_name"] if img["template_name"] != img["filename"] else matched_gen["name"]
+            img["title"] = img["template_name"]
+            img["style"] = img["style"] or matched_gen["style"]
+            img["template_description"] = img["template_description"] or matched_gen["description"]
+            img["preview_url"] = matched_gen["preview_url"]
+            img["preview_available"] = True
+        else:
+            img["preview_url"] = ""
+            img["preview_available"] = False
+
+        img["is_selected"] = (
+            img["filename"] in selected_file_set
+            or (bool(img.get("template_id")) and str(img["template_id"]) in selected_id_set)
+            or (_safe_str(img.get("template_name")).lower() in selected_name_set)
+        )
+
+    # Enrich generated_templates with matching image_url and is_selected flag.
+    for gen in generated_templates:
+        expected_svg = f"template-{gen['id']}.svg"
+        matched_img = image_by_file.get(expected_svg)
+        gen["image_file"] = matched_img["filename"] if matched_img else ""
+        gen["image_url"] = matched_img["url"] if matched_img else ""
+        gen["image_available"] = bool(matched_img)
+        gen["is_selected"] = (
+            str(gen["id"]) in selected_id_set
+            or _safe_str(gen.get("name")).lower() in selected_name_set
+            or (bool(gen["image_file"]) and gen["image_file"] in selected_file_set)
+        )
 
     normalized_templates = []
     for tpl in selected_templates:
         if not isinstance(tpl, dict):
             continue
+        tpl_id = _safe_str(tpl.get("id"))
+        tpl_name = _safe_str(tpl.get("name")) or "Untitled Template"
+        tpl_style = _safe_str(tpl.get("style"))
+
+        matched_gen = gen_by_id.get(tpl_id) or gen_by_name.get(tpl_name.lower())
         image_file = _safe_str(tpl.get("image_file")) or Path(
             _safe_str(tpl.get("local_image_path"))
         ).name
-        resolved_image_url = image_url_by_file.get(image_file)
-        if not resolved_image_url:
-            src_path = _safe_str(tpl.get("source_image_path"))
-            if src_path.startswith("/images/"):
-                resolved_image_url = src_path
+        if not image_file and tpl_id:
+            candidate_name = f"template-{tpl_id}.svg"
+            if candidate_name in image_by_file:
+                image_file = candidate_name
+
+        matched_img = image_by_file.get(image_file)
+        if not matched_img and tpl_id:
+            for img in images:
+                if str(img.get("template_id")) == tpl_id:
+                    matched_img = img
+                    image_file = img["filename"]
+                    break
+
+        resolved_image_url = matched_img["url"] if matched_img else ""
+        resolved_preview_url = matched_gen["preview_url"] if matched_gen else ""
+        resolved_desc = (
+            _safe_str(tpl.get("description"))
+            or (matched_gen["description"] if matched_gen else "")
+        )
+
         normalized_templates.append(
             {
-                "id": tpl.get("id", ""),
-                "name": _safe_str(tpl.get("name")) or "Untitled Template",
-                "style": _safe_str(tpl.get("style")),
+                "id": tpl.get("id", tpl_id),
+                "template_id": tpl_id or (matched_gen["id"] if matched_gen else ""),
+                "name": tpl_name,
+                "template_name": tpl_name,
+                "style": tpl_style or (matched_gen["style"] if matched_gen else ""),
+                "description": resolved_desc,
+                "template_description": resolved_desc,
                 "image_file": image_file,
-                "image_url": resolved_image_url or "",
+                "template_filename": image_file or (matched_gen["template_filename"] if matched_gen else ""),
+                "image_url": resolved_image_url,
+                "preview_url": resolved_preview_url,
+                "image_available": bool(resolved_image_url),
+                "preview_available": bool(resolved_preview_url),
+                "is_selected": True,
             }
         )
 

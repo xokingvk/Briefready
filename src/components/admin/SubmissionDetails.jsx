@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -6,6 +7,7 @@ import {
   Image as ImageIcon,
   Layers,
   ListChecks,
+  Maximize2,
   Palette,
   User,
 } from 'lucide-react';
@@ -17,6 +19,7 @@ import {
   valueOrNotProvided,
 } from '../../services/adminApi';
 import AISummary from './AISummary';
+import DesignPreviewModal, { DesignThumbnail } from './DesignPreviewModal';
 import ImageGallery from './ImageGallery';
 
 function DetailField({ label, value, mono = false, fullWidth = false }) {
@@ -86,6 +89,8 @@ export default function SubmissionDetails({
   const generatedTemplates = Array.isArray(submission.generated_templates)
     ? submission.generated_templates
     : [];
+  const [selectedPreviewItem, setSelectedPreviewItem] = useState(null);
+  const totalGeneratedCount = images.length > 0 ? images.length : generatedTemplates.length;
 
   return (
     <motion.div
@@ -264,7 +269,103 @@ export default function SubmissionDetails({
         </section>
       </div>
 
-      {/* E. Generated Design Images */}
+      {/* E. Selected Homepage References */}
+      <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#F0F1F4] pb-3">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+            <h3 className="text-base font-semibold text-[#1C1E21]">
+              Selected Homepage References ({selectedTemplates.length})
+            </h3>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-md bg-[#EEF2FF] px-2.5 py-0.5 text-xs font-medium text-[#3B5BDB]">
+            <Check className="h-3 w-3" aria-hidden="true" />
+            Chosen by User
+          </span>
+        </div>
+
+        {selectedTemplates.length > 0 ? (
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+            {selectedTemplates.map((tpl, idx) => {
+              const title = valueOrNotProvided(tpl.template_name || tpl.name);
+              const style = tpl.style || '';
+              const description = tpl.template_description || tpl.description || '';
+              const filename = tpl.template_filename || tpl.image_file || '';
+              const refNum = tpl.template_id || tpl.id;
+              const modalPayload = {
+                title,
+                style,
+                description,
+                filename,
+                imageUrl: tpl.image_url || '',
+                previewUrl: tpl.preview_url || '',
+                isSelected: true,
+              };
+
+              return (
+                <article
+                  key={`${refNum || title}-${idx}`}
+                  className="flex flex-col overflow-hidden rounded-xl border border-[#3B5BDB]/35 bg-white shadow-[0_2px_8px_rgba(59,91,219,0.06)]"
+                >
+                  <DesignThumbnail
+                    title={title}
+                    imageUrl={tpl.image_url || ''}
+                    previewUrl={tpl.preview_url || ''}
+                    showSelectedBadge
+                    onPreview={() => setSelectedPreviewItem(modalPayload)}
+                  />
+
+                  <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <h4 className="text-sm font-semibold text-[#1C1E21]">{title}</h4>
+                        {refNum !== undefined && refNum !== '' && (
+                          <span className="shrink-0 rounded bg-[#FAFAF8] px-1.5 py-0.5 font-mono text-[11px] text-[#6E747E] border border-[#E6E8EC]">
+                            #{refNum}
+                          </span>
+                        )}
+                      </div>
+                      {style ? (
+                        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[#555B64]">
+                          {style}
+                        </p>
+                      ) : (
+                        <p className="mt-1.5 text-xs italic text-[#8B929C]">
+                          Style not provided
+                        </p>
+                      )}
+                      {description && (
+                        <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-[#6E747E]">
+                          {description}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-[#F0F1F4] pt-3">
+                      <span className="truncate font-mono text-[11px] text-[#6E747E]">
+                        {filename || 'No image file'}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPreviewItem(modalPayload)}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[#3B5BDB] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#324EC2]"
+                      >
+                        <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                        Preview
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-sm italic text-[#8B929C]">Not provided</p>
+        )}
+      </section>
+
+      {/* F. Generated Design Images */}
       <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
         <div className="mb-4 flex items-center justify-between border-b border-[#F0F1F4] pb-3">
           <div className="flex items-center gap-2">
@@ -274,105 +375,69 @@ export default function SubmissionDetails({
             </h3>
           </div>
           <span className="text-xs text-[#6E747E]">
-            {images.length > 0
-              ? `${images.length} ${images.length === 1 ? 'image' : 'images'} in submission folder`
-              : generatedTemplates.length > 0
-                ? `${generatedTemplates.length} generated designs saved`
-                : '0 images'}
+            {totalGeneratedCount}{' '}
+            {totalGeneratedCount === 1 ? 'design' : 'designs'} in submission folder
           </span>
         </div>
 
         <ImageGallery
           images={images}
-          selectedTemplates={selectedTemplates}
           generatedTemplates={generatedTemplates}
         />
       </section>
 
-      {/* F. Complete Requirements & Selected Template References */}
+      {/* G. Complete Requirements */}
       <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
         <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
           <Layers className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
           <h3 className="text-base font-semibold text-[#1C1E21]">
-            Complete Requirements &amp; Selected Templates
+            Complete Requirements Summary
           </h3>
         </div>
 
-        <div className="mt-4 space-y-6">
-          {/* Structured Requirement Breakdown */}
-          <div className="grid grid-cols-1 gap-4 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-4 sm:grid-cols-3">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
-                Project Scope
-              </p>
-              <p className="mt-1 text-sm font-medium text-[#1C1E21]">
-                {valueOrNotProvided(project.project_name)}
-              </p>
-              <p className="mt-0.5 text-xs text-[#555B64]">
-                Category: {project.website_category ? formatCategoryLabel(project.website_category) : 'Not provided'}
-              </p>
-            </div>
-
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
-                Visual Direction
-              </p>
-              <p className="mt-1 text-sm font-medium text-[#1C1E21]">
-                {project.visual_style ? formatVisualStyleLabel(project.visual_style) : 'Not provided'}
-              </p>
-              <p className="mt-0.5 text-xs text-[#555B64]">
-                Palette: {valueOrNotProvided(colors.name)}
-              </p>
-            </div>
-
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
-                Submission Status
-              </p>
-              <p className="mt-1 text-sm font-medium capitalize text-[#1C1E21]">
-                {valueOrNotProvided(submission.status)}
-              </p>
-              <p className="mt-0.5 text-xs text-[#555B64]">
-                Features requested: {features.length}
-              </p>
-            </div>
+        <div className="mt-4 grid grid-cols-1 gap-4 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-4 sm:grid-cols-3">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
+              Project Scope
+            </p>
+            <p className="mt-1 text-sm font-medium text-[#1C1E21]">
+              {valueOrNotProvided(project.project_name)}
+            </p>
+            <p className="mt-0.5 text-xs text-[#555B64]">
+              Category: {project.website_category ? formatCategoryLabel(project.website_category) : 'Not provided'}
+            </p>
           </div>
 
-          {/* Selected Templates List */}
           <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6E747E]">
-              Selected Homepage References ({selectedTemplates.length})
-            </h4>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
+              Visual Direction
+            </p>
+            <p className="mt-1 text-sm font-medium text-[#1C1E21]">
+              {project.visual_style ? formatVisualStyleLabel(project.visual_style) : 'Not provided'}
+            </p>
+            <p className="mt-0.5 text-xs text-[#555B64]">
+              Palette: {valueOrNotProvided(colors.name)}
+            </p>
+          </div>
 
-            {selectedTemplates.length > 0 ? (
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {selectedTemplates.map((tpl, idx) => (
-                  <div
-                    key={`${tpl.id || tpl.name}-${idx}`}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] px-4 py-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-[#1C1E21]">
-                        {valueOrNotProvided(tpl.name)}
-                      </p>
-                      <p className="truncate text-xs text-[#555B64]">
-                        Style: {valueOrNotProvided(tpl.style)}
-                      </p>
-                    </div>
-                    {tpl.image_file && (
-                      <span className="shrink-0 rounded border border-[#E2E4E9] bg-white px-2 py-0.5 font-mono text-[11px] text-[#6E747E]">
-                        {tpl.image_file}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="mt-2 text-sm italic text-[#8B929C]">Not provided</p>
-            )}
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
+              Submission Status
+            </p>
+            <p className="mt-1 text-sm font-medium capitalize text-[#1C1E21]">
+              {valueOrNotProvided(submission.status)}
+            </p>
+            <p className="mt-0.5 text-xs text-[#555B64]">
+              Features requested: {features.length} · Selected designs: {selectedTemplates.length}
+            </p>
           </div>
         </div>
       </section>
+
+      <DesignPreviewModal
+        item={selectedPreviewItem}
+        onClose={() => setSelectedPreviewItem(null)}
+      />
     </motion.div>
   );
 }

@@ -1,64 +1,58 @@
-import { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { Image as ImageIcon, Maximize2, X } from 'lucide-react';
-import { resolveBackendUrl } from '../../services/adminApi';
+import { useState } from 'react';
+import { Image as ImageIcon, Maximize2 } from 'lucide-react';
+import DesignPreviewModal, { DesignThumbnail } from './DesignPreviewModal';
 
 export default function ImageGallery({
   images = [],
-  selectedTemplates = [],
   generatedTemplates = [],
 }) {
-  const [activeImage, setActiveImage] = useState(null);
+  const [activeItem, setActiveItem] = useState(null);
 
-  useEffect(() => {
-    if (!activeImage) return;
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        setActiveImage(null);
-      }
+  // Combine images from submission-logs/<ref>/images/ with any generated HTML templates.
+  const genById = new Map();
+  generatedTemplates.forEach((tpl) => {
+    if (tpl?.id !== undefined && tpl?.id !== null) {
+      genById.set(String(tpl.id), tpl);
+    }
+  });
+
+  const seenGenIds = new Set();
+  const galleryItems = images.map((img) => {
+    const matchedGen = img.template_id ? genById.get(String(img.template_id)) : null;
+    if (matchedGen) {
+      seenGenIds.add(String(matchedGen.id));
+    }
+
+    return {
+      key: `img-${img.filename}`,
+      id: img.template_id || img.filename,
+      title: img.template_name || img.title || img.filename,
+      style: img.style || matchedGen?.style || '',
+      description: img.template_description || matchedGen?.description || '',
+      filename: img.template_filename || img.filename,
+      imageUrl: img.image_url || img.url || '',
+      previewUrl: img.preview_url || matchedGen?.preview_url || '',
+      isSelected: Boolean(img.is_selected || matchedGen?.is_selected),
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeImage]);
+  });
 
-  // Primary gallery comes from the submission's images/ folder.
-  // Falls back to selected template images or saved HTML previews if no images exist on disk.
-  const imageItems =
-    images.length > 0
-      ? images.map((img) => ({
-          kind: 'image',
-          key: `img-${img.filename}`,
-          title: img.title || img.filename,
-          subtitle: img.style || img.filename,
-          filename: img.filename,
-          url: resolveBackendUrl(img.url),
-        }))
-      : selectedTemplates
-          .filter((tpl) => tpl.image_url)
-          .map((tpl, idx) => ({
-            kind: 'image',
-            key: `tpl-img-${tpl.id || tpl.name}-${idx}`,
-            title: tpl.name || tpl.image_file || 'Design Reference',
-            subtitle: tpl.style || tpl.image_file || '',
-            filename: tpl.image_file || tpl.name || 'design-reference',
-            url: resolveBackendUrl(tpl.image_url),
-          }));
-
-  const htmlPreviewItems =
-    imageItems.length === 0 && generatedTemplates.length > 0
-      ? generatedTemplates
-          .filter((tpl) => tpl.preview_url)
-          .map((tpl, idx) => ({
-            kind: 'html',
-            key: `tpl-html-${tpl.id || tpl.name}-${idx}`,
-            title: tpl.name || `Template ${idx + 1}`,
-            subtitle: tpl.style || 'Generated Website Design',
-            filename: `template-${tpl.id || idx + 1}.html`,
-            url: resolveBackendUrl(tpl.preview_url),
-          }))
-      : [];
-
-  const galleryItems = imageItems.length > 0 ? imageItems : htmlPreviewItems;
+  // Also include any generated HTML templates that didn't have a corresponding file in images/.
+  generatedTemplates.forEach((tpl, idx) => {
+    const idStr = String(tpl.id ?? idx + 1);
+    if (!seenGenIds.has(idStr) && tpl.preview_url) {
+      galleryItems.push({
+        key: `gen-${idStr}`,
+        id: idStr,
+        title: tpl.template_name || tpl.name || `Template ${idStr}`,
+        style: tpl.style || '',
+        description: tpl.template_description || tpl.description || '',
+        filename: tpl.template_filename || `template-${idStr}.html`,
+        imageUrl: tpl.image_url || '',
+        previewUrl: tpl.preview_url,
+        isSelected: Boolean(tpl.is_selected),
+      });
+    }
+  });
 
   if (galleryItems.length === 0) {
     return (
@@ -77,122 +71,56 @@ export default function ImageGallery({
 
   return (
     <>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {galleryItems.map((item) => (
-          <div
+          <article
             key={item.key}
-            className="group overflow-hidden rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] transition-colors hover:border-[#C5CAD3]"
+            className={`flex flex-col overflow-hidden rounded-lg border bg-white transition-colors ${
+              item.isSelected
+                ? 'border-[#3B5BDB]/50 ring-1 ring-[#3B5BDB]/15'
+                : 'border-[#E6E8EC] hover:border-[#C5CAD3]'
+            }`}
           >
-            <button
-              type="button"
-              onClick={() => setActiveImage(item)}
-              className="relative block w-full cursor-pointer overflow-hidden border-b border-[#E6E8EC] bg-white text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB]"
-            >
-              {item.kind === 'html' ? (
-                <iframe
-                  title={`${item.title} design preview`}
-                  src={item.url}
-                  sandbox="allow-scripts"
-                  className="pointer-events-none aspect-[16/10] w-full border-0 bg-white"
-                />
-              ) : (
-                <img
-                  src={item.url}
-                  alt={`${item.title} design preview`}
-                  className="aspect-[16/10] w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-                />
-              )}
-              <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-md border border-[#E2E4E9] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#1C1E21] shadow-xs">
-                <Maximize2 className="h-3 w-3 text-[#3B5BDB]" aria-hidden="true" />
-                Preview
-              </span>
-            </button>
+            <DesignThumbnail
+              title={item.title}
+              imageUrl={item.imageUrl}
+              previewUrl={item.previewUrl}
+              showSelectedBadge={item.isSelected}
+              onPreview={() => setActiveItem(item)}
+            />
 
-            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-[#1C1E21]">
+            <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
+              <div>
+                <h4 className="truncate text-sm font-semibold text-[#1C1E21]">
                   {item.title}
-                </p>
-                <p className="truncate text-xs text-[#6E747E]">
-                  {item.subtitle || item.filename}
-                </p>
+                </h4>
+                {item.style && (
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[#555B64]">
+                    {item.style}
+                  </p>
+                )}
               </div>
-              <span className="shrink-0 rounded bg-white px-2 py-0.5 font-mono text-[11px] text-[#6E747E] border border-[#E6E8EC]">
-                {item.filename}
-              </span>
+
+              <div className="flex items-center justify-between gap-2 border-t border-[#F0F1F4] pt-2.5">
+                <span className="truncate rounded border border-[#E6E8EC] bg-[#FAFAF8] px-2 py-0.5 font-mono text-[11px] text-[#6E747E]">
+                  {item.filename}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveItem(item)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[#D9DCE2] bg-white px-2.5 py-1 text-xs font-medium text-[#1C1E21] transition-colors hover:border-[#3B5BDB] hover:text-[#3B5BDB]"
+                >
+                  <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                  Preview
+                </button>
+              </div>
             </div>
-          </div>
+          </article>
         ))}
       </div>
 
-      {/* Lightbox Modal */}
-      <AnimatePresence>
-        {activeImage && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`${activeImage.title} preview`}
-          >
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16 }}
-              onClick={() => setActiveImage(null)}
-              className="fixed inset-0 bg-[#1C1E21]/65"
-            />
-
-            <motion.div
-              initial={{ opacity: 0, scale: 0.97, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 8 }}
-              transition={{ duration: 0.18 }}
-              className="relative z-10 flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#E6E8EC] bg-white shadow-xl"
-            >
-              <div className="flex items-center justify-between border-b border-[#E6E8EC] px-5 py-3.5">
-                <div className="min-w-0">
-                  <h3 className="truncate text-base font-semibold text-[#1C1E21]">
-                    {activeImage.title}
-                  </h3>
-                  <p className="truncate text-xs text-[#6E747E]">
-                    {activeImage.filename}
-                    {activeImage.subtitle && activeImage.subtitle !== activeImage.filename
-                      ? ` · ${activeImage.subtitle}`
-                      : ''}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveImage(null)}
-                  aria-label="Close image preview"
-                  className="cursor-pointer rounded-lg p-1.5 text-[#555B64] hover:bg-[#F4F5F7] hover:text-[#1C1E21]"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-auto bg-[#FAFAF8] p-4 sm:p-6">
-                {activeImage.kind === 'html' ? (
-                  <iframe
-                    title={`${activeImage.title} full preview`}
-                    src={activeImage.url}
-                    sandbox="allow-scripts"
-                    className="h-[70vh] w-full rounded-lg border border-[#E6E8EC] bg-white shadow-xs"
-                  />
-                ) : (
-                  <img
-                    src={activeImage.url}
-                    alt={`${activeImage.title} full preview`}
-                    className="mx-auto max-h-[72vh] w-auto rounded-lg border border-[#E6E8EC] bg-white object-contain shadow-xs"
-                  />
-                )}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      <DesignPreviewModal item={activeItem} onClose={() => setActiveItem(null)} />
     </>
   );
 }
-
