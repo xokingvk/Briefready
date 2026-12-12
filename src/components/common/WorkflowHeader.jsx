@@ -1,5 +1,6 @@
-import { Link } from 'react-router-dom';
-import { Check } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Check, LogOut } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import Logo from './Logo';
 
 const WORKFLOW_STEPS = [
@@ -12,6 +13,13 @@ const WORKFLOW_STEPS = [
 
 export default function WorkflowHeader({ currentStep }) {
   const currentIndex = WORKFLOW_STEPS.findIndex((s) => s.id === currentStep);
+  const { logout } = useAuth();
+  const navigate = useNavigate();
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
 
   return (
     <header className="sticky top-0 z-40 border-b border-[#E6E8EC] bg-[#FAFAF8]/95">
@@ -83,6 +91,14 @@ export default function WorkflowHeader({ currentStep }) {
           >
             Exit to Home
           </Link>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D9DCE2] bg-white px-3 py-1.5 text-xs font-medium text-[#555B64] transition-colors hover:border-[#C5CAD3] hover:text-[#1C1E21]"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Logout</span>
+          </button>
         </div>
       </div>
     </header>

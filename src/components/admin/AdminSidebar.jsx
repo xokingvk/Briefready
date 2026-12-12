@@ -1,12 +1,12 @@
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   Clock,
   FolderKanban,
   LayoutDashboard,
+  LogOut,
   Settings,
   ShieldAlert,
   X,
@@ -45,6 +45,7 @@ function SidebarContent({
   collapsed,
   onToggleCollapse,
   onCloseMobile,
+  onLogout,
   submissionCount,
 }) {
   return (
@@ -57,11 +58,11 @@ function SidebarContent({
           }`}
         >
           {!collapsed ? (
-            <Logo to="/" />
+            <Logo to="/admin" />
           ) : (
             <Link
-              to="/"
-              aria-label="BriefReady Home"
+              to="/admin"
+              aria-label="BriefReady Admin Overview"
               className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#3B5BDB] text-xs font-semibold text-white"
             >
               B
@@ -149,31 +150,34 @@ function SidebarContent({
         </nav>
       </div>
 
-      {/* Bottom section: Demo notice + Back to Website */}
+      {/* Bottom section: Demo notice + Logout */}
       <div className="space-y-3 border-t border-[#E6E8EC] p-3">
         {!collapsed && (
           <div className="rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-3">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1C1E21]">
               <ShieldAlert className="h-3.5 w-3.5 text-[#3B5BDB]" aria-hidden="true" />
-              Demo Mode
+              Demo Auth
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-[#6E747E]">
-              Unauthenticated admin preview. Add authentication before public deployment.
+              Temporary demo login. Replace with server-side auth before public deployment.
             </p>
           </div>
         )}
 
-        <Link
-          to="/"
-          onClick={onCloseMobile}
-          title={collapsed ? 'Back to Website' : undefined}
-          className={`flex items-center gap-2.5 rounded-lg border border-[#D9DCE2] bg-white px-3 py-2 text-sm font-medium text-[#1C1E21] transition-colors hover:bg-[#FAFAF8] ${
+        <button
+          type="button"
+          onClick={() => {
+            onCloseMobile?.();
+            onLogout?.();
+          }}
+          title={collapsed ? 'Logout' : undefined}
+          className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-[#D9DCE2] bg-white px-3 py-2 text-sm font-medium text-[#1C1E21] transition-colors hover:bg-[#FAFAF8] ${
             collapsed ? 'justify-center px-2' : ''
           }`}
         >
-          <ArrowLeft className="h-4 w-4 shrink-0 text-[#555B64]" aria-hidden="true" />
-          {!collapsed && <span>Back to Website</span>}
-        </Link>
+          <LogOut className="h-4 w-4 shrink-0 text-[#555B64]" aria-hidden="true" />
+          {!collapsed && <span>Logout</span>}
+        </button>
       </div>
     </div>
   );
@@ -185,6 +189,7 @@ export default function AdminSidebar({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
+  onLogout,
   submissionCount,
 }) {
   return (
@@ -200,6 +205,7 @@ export default function AdminSidebar({
             activeSection={activeSection}
             collapsed={collapsed}
             onToggleCollapse={onToggleCollapse}
+            onLogout={onLogout}
             submissionCount={submissionCount}
           />
         </div>
@@ -228,6 +234,7 @@ export default function AdminSidebar({
                 activeSection={activeSection}
                 collapsed={false}
                 onCloseMobile={onCloseMobile}
+                onLogout={onLogout}
                 submissionCount={submissionCount}
               />
             </motion.aside>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import { motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -67,6 +68,12 @@ export default function Admin() {
   const location = useLocation();
   const navigate = useNavigate();
   const { referenceId } = useParams();
+  const { logout } = useAuth();
+
+  const handleLogout = useCallback(() => {
+    logout();
+    navigate('/login', { replace: true });
+  }, [logout, navigate]);
 
   const activeSection = getActiveSection(location.pathname, referenceId);
 
@@ -295,6 +302,7 @@ export default function Admin() {
         onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        onLogout={handleLogout}
         submissionCount={stats.total_submissions}
       />
 
@@ -305,6 +313,7 @@ export default function Admin() {
           submissionCount={stats.total_submissions}
           loading={loadingList || loadingDetail || loadingStatus}
           onRefresh={handleRefreshAll}
+          onLogout={handleLogout}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
 

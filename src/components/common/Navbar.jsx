@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { LayoutDashboard, Menu, X } from 'lucide-react';
+import { LogOut, Menu, X } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import Logo from './Logo';
 
 const NAV_LINKS = [
@@ -13,6 +14,8 @@ const NAV_LINKS = [
 export default function Navbar({ onGetStarted }) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { logout } = useAuth();
+  const navigate = useNavigate();
 
   useEffect(() => {
     const handleScroll = () => {
@@ -38,6 +41,12 @@ export default function Navbar({ onGetStarted }) {
     if (onGetStarted) {
       onGetStarted();
     }
+  };
+
+  const handleLogout = () => {
+    setMobileMenuOpen(false);
+    logout();
+    navigate('/login', { replace: true });
   };
 
   return (
@@ -68,14 +77,6 @@ export default function Navbar({ onGetStarted }) {
         </nav>
 
         <div className="hidden items-center gap-2.5 md:flex">
-          <Link
-            to="/admin"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-transparent px-3 py-2 text-sm font-medium text-[#555B64] transition-colors hover:border-[#E2E4E9] hover:bg-white hover:text-[#1C1E21] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB]"
-          >
-            <LayoutDashboard className="h-3.5 w-3.5 text-[#3B5BDB]" aria-hidden="true" />
-            Admin
-          </Link>
-
           <motion.button
             type="button"
             onClick={handleGetStartedClick}
@@ -86,6 +87,15 @@ export default function Navbar({ onGetStarted }) {
           >
             Get Started
           </motion.button>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-3 py-2 text-sm font-medium text-[#555B64] transition-colors hover:border-[#E2E4E9] hover:bg-white hover:text-[#1C1E21] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB]"
+          >
+            <LogOut className="h-3.5 w-3.5 text-[#555B64]" aria-hidden="true" />
+            Logout
+          </button>
         </div>
 
         {/* Mobile menu button */}
@@ -114,20 +124,20 @@ export default function Navbar({ onGetStarted }) {
                 {link.label}
               </a>
             ))}
-            <Link
-              to="/admin"
-              onClick={() => setMobileMenuOpen(false)}
-              className="inline-flex items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-[#555B64] transition-colors hover:bg-[#F0F1F4] hover:text-[#1C1E21]"
-            >
-              <LayoutDashboard className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
-              Admin
-            </Link>
             <button
               type="button"
               onClick={handleGetStartedClick}
               className="mt-1 w-full cursor-pointer rounded-lg border border-[#D9DCE2] bg-white px-4 py-2.5 text-center text-sm font-medium text-[#1C1E21] transition-colors hover:bg-[#F7F8FA]"
             >
               Get Started
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#E6E8EC] bg-white px-4 py-2 text-sm font-medium text-[#555B64] transition-colors hover:bg-[#F0F1F4] hover:text-[#1C1E21]"
+            >
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              Logout
             </button>
           </nav>
         </div>

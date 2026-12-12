@@ -1,4 +1,4 @@
-import { Menu, RefreshCw } from 'lucide-react';
+import { LogOut, Menu, RefreshCw } from 'lucide-react';
 
 export default function AdminHeader({
   title = 'Admin Dashboard',
@@ -6,6 +6,7 @@ export default function AdminHeader({
   submissionCount,
   loading = false,
   onRefresh,
+  onLogout,
   onOpenMobileMenu,
 }) {
   return (
@@ -49,6 +50,16 @@ export default function AdminHeader({
                 aria-hidden="true"
               />
               <span className="hidden sm:inline">Refresh</span>
+            </button>
+          )}
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#D9DCE2] bg-white px-3.5 py-2 text-sm font-medium text-[#555B64] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#C5CAD3] hover:bg-[#F7F8FA] hover:text-[#1C1E21]"
+            >
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Logout</span>
             </button>
           )}
         </div>
