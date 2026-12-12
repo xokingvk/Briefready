@@ -1214,7 +1214,7 @@ def generate_and_store_summary(
     prompt = _build_groq_prompt(submission)
 
     try:
-        groq_client = Groq(api_key=groq_api_key)
+        groq_client = Groq(api_key=groq_api_key, timeout=25.0)
         completion = groq_client.chat.completions.create(
             model=groq_model,
             messages=[

@@ -14,6 +14,7 @@ import {
 import Navbar from '../components/common/Navbar';
 import Footer from '../components/common/Footer';
 import { useProject } from '../context/ProjectContext';
+import { validateProjectIdea } from '../services/api';
 
 const HOW_IT_WORKS_STEPS = [
   {
@@ -106,9 +107,10 @@ export default function Home() {
   const handleSubmit = (e) => {
     e.preventDefault();
     const trimmed = idea.trim();
+    const validationMessage = validateProjectIdea(trimmed);
 
-    if (!trimmed) {
-      setError('Please describe your project idea before continuing.');
+    if (validationMessage) {
+      setError(validationMessage);
       textareaRef.current?.focus();
       return;
     }
@@ -121,7 +123,7 @@ export default function Home() {
 
   const handleIdeaChange = (e) => {
     setIdea(e.target.value);
-    if (error && e.target.value.trim()) {
+    if (error && !validateProjectIdea(e.target.value)) {
       setError('');
     }
   };

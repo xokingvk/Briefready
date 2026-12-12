@@ -51,20 +51,62 @@ export function resolveApiAssetUrl(path) {
 
 export async function apiFetchJson(path, options = {}) {
   const url = buildApiUrl(path);
-  let response;
+  const { timeoutMs = 30000, signal: externalSignal, headers, ...fetchOptions } = options;
 
+  const controller = new AbortController();
+  let timedOut = false;
+  let timerId = null;
+
+  const handleExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', handleExternalAbort, { once: true });
+    }
+  }
+
+  if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+    timerId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  let response;
   try {
     response = await fetch(url, {
-      ...options,
+      ...fetchOptions,
+      signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
-        ...(options.headers || {}),
+        ...(headers || {}),
       },
     });
-  } catch {
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        'The request took too long to respond. Please verify your connection and try again.'
+      );
+    }
+    if (err?.name === 'AbortError' || externalSignal?.aborted) {
+      const abortErr = new Error('Request cancelled.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     throw new Error(
       'Unable to reach the BriefReady backend API. Please verify the backend service is running and CORS allows this domain.'
     );
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', handleExternalAbort);
+    }
   }
 
   let data = null;

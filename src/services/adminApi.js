@@ -19,6 +19,7 @@ export async function generateSubmissionSummary(referenceId, { regenerate = fals
     `/api/admin/submissions/${encodeURIComponent(referenceId)}/summary`,
     {
       method: 'POST',
+      timeoutMs: 45000,
       body: JSON.stringify({ regenerate }),
     }
   );

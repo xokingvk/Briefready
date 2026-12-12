@@ -1,25 +1,63 @@
 import { apiFetchJson } from '../config/api';
 import { MOCK_QUESTIONS } from '../mock/questions';
 
-const SIMULATED_DELAY_MS = 280;
+const SIMULATED_DELAY_MS = 180;
+export const MIN_PROJECT_IDEA_LENGTH = 5;
 
-const delay = (ms = SIMULATED_DELAY_MS) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+export function validateProjectIdea(projectIdea) {
+  const trimmed = String(projectIdea || '').trim();
+  if (!trimmed) {
+    return 'Please describe your project idea before continuing.';
+  }
+  const letterCount = (trimmed.match(/[A-Za-z]/g) || []).length;
+  if (trimmed.length < MIN_PROJECT_IDEA_LENGTH || letterCount < 3) {
+    return 'Please provide a bit more detail about your project idea (at least 5 characters, e.g. "A bakery storefront website").';
+  }
+  return '';
+}
+
+const delay = (ms = SIMULATED_DELAY_MS, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const err = new Error('Request cancelled.');
+      err.name = 'AbortError';
+      reject(err);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, ms);
+
+    function onAbort() {
+      clearTimeout(timer);
+      const err = new Error('Request cancelled.');
+      err.name = 'AbortError';
+      reject(err);
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 
 const generateMockSessionId = () =>
   `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
 /**
  * Starts a new BriefReady project session from the user's initial idea.
- * Future backend integration: POST /api/projects/idea
  */
-export async function submitProjectIdea(projectIdea) {
-  await delay(240);
-  const trimmed = (projectIdea || '').trim();
-
-  if (!trimmed) {
-    throw new Error('Please provide a project idea to begin.');
+export async function submitProjectIdea(projectIdea, { signal } = {}) {
+  const trimmed = String(projectIdea || '').trim();
+  const validationMessage = validateProjectIdea(trimmed);
+  if (validationMessage) {
+    throw new Error(validationMessage);
   }
+
+  await delay(180, signal);
 
   return {
     sessionId: generateMockSessionId(),
@@ -30,11 +68,35 @@ export async function submitProjectIdea(projectIdea) {
 }
 
 /**
- * Retrieves the next guided requirement question by index.
- * Future backend integration: POST /api/projects/:sessionId/questions/next
+ * Retrieves the next guided requirement question by index with abort & timeout guards.
  */
-export async function getNextQuestion({ questionIndex = 0, projectIdea = '' } = {}) {
-  await delay(180);
+export async function getNextQuestion({
+  questionIndex = 0,
+  projectIdea = '',
+  signal,
+  timeoutMs = 15000,
+} = {}) {
+  const validationMessage = projectIdea ? validateProjectIdea(projectIdea) : '';
+  if (validationMessage) {
+    throw new Error(validationMessage);
+  }
+
+  let timeoutId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+      timeoutId = setTimeout(() => {
+        reject(new Error('Question generation timed out. Please try again.'));
+      }, timeoutMs);
+    }
+  });
+
+  try {
+    await Promise.race([delay(140, signal), timeoutPromise]);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+  }
 
   if (questionIndex < 0 || questionIndex >= MOCK_QUESTIONS.length) {
     throw new Error('Requested question index is out of range.');
@@ -167,6 +229,7 @@ export async function generateTemplates({
   try {
     const data = await apiFetchJson('/api/templates/generate', {
       method: 'POST',
+      timeoutMs: 120000,
       body: JSON.stringify({
         session_id: sessionId,
         project_idea: projectIdea,

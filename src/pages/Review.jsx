@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import WorkflowHeader from '../components/common/WorkflowHeader';
 import { useProject } from '../context/ProjectContext';
-import { getRequirementSummary } from '../services/api';
+import { getRequirementSummary, validateProjectIdea } from '../services/api';
 
 export default function Review() {
   const navigate = useNavigate();
@@ -74,8 +74,9 @@ export default function Review() {
 
   const handleSaveIdea = () => {
     const trimmed = ideaDraft.trim();
-    if (!trimmed) {
-      setIdeaError('Project description cannot be empty.');
+    const validationMessage = validateProjectIdea(trimmed);
+    if (validationMessage) {
+      setIdeaError(validationMessage);
       return;
     }
     updateProjectIdea(trimmed);
