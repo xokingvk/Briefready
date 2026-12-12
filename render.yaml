@@ -2,14 +2,10 @@ services:
   - type: web
     name: briefready-backend
     runtime: python
-    plan: starter
+    plan: free
     buildCommand: pip install -r BACKEND/requirements.txt
     startCommand: uvicorn BACKEND.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
-    disk:
-      name: briefready-submissions
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: GEMINI_API_KEY
         sync: false
@@ -19,7 +15,5 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
-      - key: SUBMISSION_STORAGE_DIR
-        value: /var/data/submission-logs
       - key: FRONTEND_ORIGINS
         sync: false

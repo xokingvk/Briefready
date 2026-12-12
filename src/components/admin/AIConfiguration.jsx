@@ -171,13 +171,13 @@ export default function AIConfiguration({ status, loading, error }) {
                   Submission Storage
                 </h2>
                 <p className="text-xs text-[#6E747E]">
-                  Persistent file-based submission logs
+                  File-based submission logs
                 </p>
               </div>
             </div>
             <StatusBadge
               ok={Boolean(storage.ready)}
-              okText={storage.persistent ? 'Persistent Storage' : 'Ephemeral Disk'}
+              okText={storage.ephemeral ? 'Active (Ephemeral)' : 'Active'}
               failText="Unavailable"
             />
           </div>
@@ -187,7 +187,7 @@ export default function AIConfiguration({ status, loading, error }) {
             <div className="flex items-center justify-between gap-3 border-t border-[#E6E8EC] pt-2">
               <span className="shrink-0 text-[#6E747E]">Storage Directory</span>
               <code className="truncate font-mono font-medium text-[#1C1E21]">
-                {storage.storage_dir || 'Not configured'}
+                {storage.storage_dir || 'submission-logs'}
               </code>
             </div>
           </div>
@@ -206,10 +206,10 @@ export default function AIConfiguration({ status, loading, error }) {
             </h3>
             <p className="text-xs leading-relaxed text-[#555B64]">
               All API keys (<code className="font-mono">GROQ_API_KEY</code> and{' '}
-              <code className="font-mono">GEMINI_API_KEY</code>) and storage configuration (
-              <code className="font-mono">SUBMISSION_STORAGE_DIR</code>) are managed exclusively
+              <code className="font-mono">GEMINI_API_KEY</code>) are managed exclusively
               on the Python FastAPI backend via environment variables and are never exposed to the
-              React frontend.
+              React frontend. Submissions are saved directly in{' '}
+              <code className="font-mono">submission-logs/</code> on the backend filesystem.
             </p>
             <p className="text-xs leading-relaxed text-[#555B64]">
               This workspace uses temporary demo login credentials for hackathon demonstration.

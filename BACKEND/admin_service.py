@@ -17,14 +17,7 @@ from groq import Groq
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_IMAGES_DIR = PROJECT_ROOT / "public" / "images"
-
-_ENV_STORAGE_DIR = (
-    os.getenv("SUBMISSION_STORAGE_DIR", "").strip()
-    or os.getenv("SUBMISSION_LOGS_DIR", "").strip()
-)
-SUBMISSION_STORAGE_DIR = (
-    Path(_ENV_STORAGE_DIR) if _ENV_STORAGE_DIR else (PROJECT_ROOT / "submission-logs")
-)
+SUBMISSION_STORAGE_DIR = PROJECT_ROOT / "submission-logs"
 
 IS_RENDER_ENV = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
 STORAGE_WRITE_LOCK = threading.Lock()
@@ -36,72 +29,37 @@ ALLOWED_IMAGE_EXTENSIONS = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 
 def get_storage_status() -> dict[str, Any]:
-    """Inspect storage directory readiness and Render persistent-disk configuration."""
+    """Ensure the relative submission-logs directory exists and is writable."""
     storage_path = SUBMISSION_STORAGE_DIR
-    env_configured = bool(_ENV_STORAGE_DIR)
-
-    if IS_RENDER_ENV and not env_configured:
-        return {
-            "storage_dir": str(storage_path),
-            "env_configured": False,
-            "is_render": True,
-            "ready": False,
-            "persistent": False,
-            "warning": (
-                "Running on Render without SUBMISSION_STORAGE_DIR configured. "
-                "Mount a Persistent Disk at /var/data and set SUBMISSION_STORAGE_DIR=/var/data/submission-logs."
-            ),
-        }
-
-    # On Render with SUBMISSION_STORAGE_DIR configured (e.g. /var/data/submission-logs),
-    # verify the parent mount exists rather than silently writing outside the disk.
-    if IS_RENDER_ENV and env_configured:
-        parent_mount = storage_path.parent
-        if not parent_mount.exists():
-            return {
-                "storage_dir": str(storage_path),
-                "env_configured": True,
-                "is_render": True,
-                "ready": False,
-                "persistent": False,
-                "warning": (
-                    f"Persistent disk mount '{parent_mount}' was not found. "
-                    "Attach a Render Persistent Disk mounted at /var/data."
-                ),
-            }
-
     try:
         storage_path.mkdir(parents=True, exist_ok=True)
         probe_file = storage_path / ".briefready_write_probe"
         probe_file.write_text("ok", encoding="utf-8")
         probe_file.unlink(missing_ok=True)
         return {
-            "storage_dir": str(storage_path),
-            "env_configured": env_configured,
+            "storage_dir": "submission-logs",
             "is_render": IS_RENDER_ENV,
             "ready": True,
-            "persistent": True if (not IS_RENDER_ENV or env_configured) else False,
-            "warning": None,
+            "ephemeral": IS_RENDER_ENV,
+            "warning": (
+                "Render Free uses ephemeral filesystem storage; submissions may be cleared after restarts or redeployments."
+                if IS_RENDER_ENV
+                else None
+            ),
         }
     except Exception as exc:
         return {
-            "storage_dir": str(storage_path),
-            "env_configured": env_configured,
+            "storage_dir": "submission-logs",
             "is_render": IS_RENDER_ENV,
             "ready": False,
-            "persistent": False,
-            "warning": f"Storage directory '{storage_path}' is not writable ({type(exc).__name__}).",
+            "ephemeral": IS_RENDER_ENV,
+            "warning": f"Storage directory 'submission-logs' is not writable ({type(exc).__name__}).",
         }
 
 
 def ensure_writable_storage_dir() -> Path:
-    """Return the validated writable storage directory or raise HTTP 503."""
-    status = get_storage_status()
-    if not status["ready"]:
-        raise HTTPException(
-            status_code=503,
-            detail=status["warning"] or "Submission storage directory is unavailable.",
-        )
+    """Create submission-logs if missing and return its path."""
+    SUBMISSION_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
     return SUBMISSION_STORAGE_DIR
 
 

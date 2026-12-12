@@ -244,15 +244,12 @@ def generate_templates(project_brief, max_workers=2):
 
 print("BriefReady dynamic HTML generation engine is ready!")
 
-# File-based persistent storage startup check
+# File-based submission storage startup check
 startup_storage_status = get_storage_status()
 if startup_storage_status.get("warning"):
-    print(f"[BriefReady] WARNING: {startup_storage_status['warning']}")
+    print(f"[BriefReady] Info: {startup_storage_status['warning']}")
 else:
-    print(
-        f"File-based submission storage ready at '{startup_storage_status['storage_dir']}' "
-        f"(persistent={startup_storage_status['persistent']})."
-    )
+    print(f"File-based submission storage ready in '{startup_storage_status['storage_dir']}'.")
 
 
 app = FastAPI(title="BriefReady API", version="2.1.0")
@@ -364,7 +361,6 @@ def health():
         "gemini_configured": bool(GEMINI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
         "storage_ready": storage_status["ready"],
-        "persistent_storage": storage_status["persistent"],
     }
 
 
@@ -562,11 +558,10 @@ def admin_status():
             "type": "filesystem",
             "storage_dir": storage_status["storage_dir"],
             "ready": storage_status["ready"],
-            "persistent": storage_status["persistent"],
-            "env_configured": storage_status["env_configured"],
+            "ephemeral": storage_status["ephemeral"],
             "warning": storage_status["warning"],
             "message": (
-                f"File-based storage active at {storage_status['storage_dir']}."
+                f"File-based storage active in {storage_status['storage_dir']}/."
                 if storage_status["ready"]
                 else (storage_status["warning"] or "Storage directory unavailable.")
             ),

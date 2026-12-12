@@ -295,14 +295,14 @@ export async function submitFinalProject({
     }),
     generated_templates: Array.isArray(generatedTemplates)
       ? generatedTemplates
-          .filter((tpl) => tpl && typeof tpl.html === 'string' && tpl.html.length > 0)
-          .map((tpl, idx) => ({
-            id: tpl.id ?? idx + 1,
-            name: tpl.name || `Template ${idx + 1}`,
-            style: tpl.style || tpl.styleTag || '',
-            description: tpl.description || '',
-            html: tpl.html,
-          }))
+        .filter((tpl) => tpl && typeof tpl.html === 'string' && tpl.html.length > 0)
+        .map((tpl, idx) => ({
+          id: tpl.id ?? idx + 1,
+          name: tpl.name || `Template ${idx + 1}`,
+          style: tpl.style || tpl.styleTag || '',
+          description: tpl.description || '',
+          html: tpl.html,
+        }))
       : [],
   };
 
