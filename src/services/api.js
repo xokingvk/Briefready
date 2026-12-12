@@ -1,6 +1,5 @@
 import { apiFetchJson } from '../config/api';
 import { MOCK_QUESTIONS } from '../mock/questions';
-import { recordSubmissionLog } from '../logs/submissionLogger';
 
 const SIMULATED_DELAY_MS = 280;
 
@@ -222,7 +221,7 @@ export async function selectTemplate({
 
 /**
  * Submits the final project brief to the FastAPI backend (/api/projects/submit)
- * for persistent Firestore storage (and generated HTML template archival).
+ * for persistent file-based storage inside submission-logs/.
  */
 export async function submitFinalProject({
   sessionId,
@@ -268,16 +267,19 @@ export async function submitFinalProject({
       website_category: answers.website_category || '',
       original_idea: projectIdea || '',
       target_audience: answers.target_audience || '',
+      project_goal: answers.project_goal || null,
       visual_style: answers.visual_style || '',
       color_scheme: {
         name: answers.color_scheme?.name || 'Custom Palette',
         primary: answers.color_scheme?.primary || '#3B5BDB',
         secondary: answers.color_scheme?.secondary || '#EEF2FF',
       },
+      other_preferences: answers.other_preferences || null,
       selected_features: Array.isArray(answers.core_features)
         ? answers.core_features
         : [],
     },
+    answers,
     selected_templates: templatesList.map((tpl) => {
       const previewImg = tpl.previewImage || '';
       const fileName = previewImg ? previewImg.split('/').pop() : '';
@@ -285,6 +287,7 @@ export async function submitFinalProject({
         id: tpl.id,
         name: tpl.name || 'Custom Design',
         style: tpl.style || tpl.styleTag || '',
+        description: tpl.description || '',
         image_file: fileName,
         local_image_path: fileName ? `./images/${fileName}` : '',
         source_image_path: previewImg,
@@ -303,58 +306,27 @@ export async function submitFinalProject({
       : [],
   };
 
-  try {
-    const backendResult = await apiFetchJson('/api/projects/submit', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  const backendResult = await apiFetchJson('/api/projects/submit', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 
-    return {
-      status: backendResult.status || 'submitted',
-      isMockSubmission: false,
-      referenceId: backendResult.reference_id || referenceCode,
-      sessionId: backendResult.session_id || resolvedSessionId,
-      submittedAt,
-      projectIdea,
-      answers,
-      selectedTemplate: templatesList[0],
-      selectedTemplates: templatesList,
-      contactInfo,
-      storage_type: backendResult.storage_type || 'firestore',
-      uploaded_template_count: backendResult.uploaded_template_count || 0,
-      firestoreSave: {
-        savedToFirestore: backendResult.storage_type === 'firestore',
-        collection: backendResult.firestore_collection || 'submission_logs',
-        documentId: backendResult.reference_id || referenceCode,
-      },
-      message: backendResult.message,
-    };
-  } catch (error) {
-    // Allow local dev fallback only if running Vite dev server without backend Firebase credentials.
-    if (import.meta.env.DEV && /firestore is not configured/i.test(error?.message || '')) {
-      const fallbackRecord = {
-        status: 'submitted',
-        isMockSubmission: true,
-        referenceId: referenceCode,
-        sessionId: resolvedSessionId,
-        submittedAt,
-        projectIdea,
-        answers,
-        selectedTemplate: templatesList[0],
-        selectedTemplates: templatesList,
-        contactInfo,
-      };
-      const { logEntry, diskSave, firestoreSave } = await recordSubmissionLog(fallbackRecord);
-      return {
-        ...fallbackRecord,
-        isMockSubmission: !firestoreSave?.savedToFirestore,
-        logEntry,
-        diskSave,
-        firestoreSave,
-      };
-    }
-
-    throw error;
-  }
+  return {
+    status: backendResult.status || 'submitted',
+    isMockSubmission: false,
+    referenceId: backendResult.reference_id || referenceCode,
+    sessionId: backendResult.session_id || resolvedSessionId,
+    submittedAt,
+    projectIdea,
+    answers,
+    selectedTemplate: templatesList[0],
+    selectedTemplates: templatesList,
+    contactInfo,
+    storage_type: backendResult.storage_type || 'filesystem',
+    saved_template_count: backendResult.saved_template_count || 0,
+    saved_image_count: backendResult.saved_image_count || 0,
+    files: backendResult.files || [],
+    message: backendResult.message,
+  };
 }
 

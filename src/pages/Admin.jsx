@@ -677,7 +677,7 @@ function EmptySubmissionsState() {
         No project submissions yet
       </h2>
       <p className="mx-auto mt-1 max-w-md text-sm text-[#555B64]">
-        Completed briefs submitted through BriefReady will appear here from Firestore or{' '}
+        Completed briefs submitted through BriefReady will appear here from{' '}
         <code className="font-mono text-xs">submission-logs/</code>.
       </p>
     </div>

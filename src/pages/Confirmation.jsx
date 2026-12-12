@@ -158,10 +158,7 @@ export default function Confirmation() {
                 </span>
               </div>
               <div className="mt-2 border-t border-[#E6E8EC] pt-2 text-[11px] text-[#6E747E]">
-                {submissionResult.storage_type === 'firestore' ||
-                submissionResult.firestoreSave?.savedToFirestore
-                  ? 'Your brief and generated designs have been saved to Cloud Firestore and are ready for review.'
-                  : 'Your brief has been recorded and is ready for review.'}
+                Your brief, requirements, and generated design files have been saved on the server and are ready for review.
               </div>
             </div>
 

@@ -171,24 +171,24 @@ export default function AIConfiguration({ status, loading, error }) {
                   Submission Storage
                 </h2>
                 <p className="text-xs text-[#6E747E]">
-                  Firestore &amp; local submission-logs integration
+                  Persistent file-based submission logs
                 </p>
               </div>
             </div>
             <StatusBadge
-              ok={Boolean(storage.firestore_configured || storage.local_logs_available)}
-              okText={storage.firestore_configured ? 'Firestore Active' : 'Local Logs'}
+              ok={Boolean(storage.ready)}
+              okText={storage.persistent ? 'Persistent Storage' : 'Ephemeral Disk'}
               failText="Unavailable"
             />
           </div>
 
           <div className="mt-4 space-y-2 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-3.5 text-xs text-[#555B64]">
-            <p>{storage.firestore_message || 'Checking storage...'}</p>
-            <div className="flex items-center justify-between border-t border-[#E6E8EC] pt-2">
-              <span className="text-[#6E747E]">Local submission-logs/</span>
-              <span className="font-medium text-[#1C1E21]">
-                {storage.local_logs_available ? 'Available' : 'Not present'}
-              </span>
+            <p>{storage.warning || storage.message || 'Checking storage...'}</p>
+            <div className="flex items-center justify-between gap-3 border-t border-[#E6E8EC] pt-2">
+              <span className="shrink-0 text-[#6E747E]">Storage Directory</span>
+              <code className="truncate font-mono font-medium text-[#1C1E21]">
+                {storage.storage_dir || 'Not configured'}
+              </code>
             </div>
           </div>
         </section>
@@ -202,20 +202,19 @@ export default function AIConfiguration({ status, loading, error }) {
           </span>
           <div className="space-y-2">
             <h3 className="text-sm font-semibold text-[#1C1E21]">
-              Environment-Managed Secrets &amp; Demo Access Notice
+              Environment-Managed Secrets &amp; Storage Notice
             </h3>
             <p className="text-xs leading-relaxed text-[#555B64]">
-              All API keys (<code className="font-mono">GROQ_API_KEY</code>,{' '}
-              <code className="font-mono">GEMINI_API_KEY</code>, and{' '}
-              <code className="font-mono">FIREBASE_SERVICE_ACCOUNT</code>) are managed exclusively
+              All API keys (<code className="font-mono">GROQ_API_KEY</code> and{' '}
+              <code className="font-mono">GEMINI_API_KEY</code>) and storage configuration (
+              <code className="font-mono">SUBMISSION_STORAGE_DIR</code>) are managed exclusively
               on the Python FastAPI backend via environment variables and are never exposed to the
               React frontend.
             </p>
             <p className="text-xs leading-relaxed text-[#555B64]">
-              This admin panel is configured as a <strong>demo-only, unauthenticated interface</strong>{' '}
-              for hackathon showcase purposes. Direct client-side Firestore reads remain disabled in{' '}
-              <code className="font-mono">firestore.rules</code>; add proper admin authentication
-              before deploying to a public environment.
+              This workspace uses temporary demo login credentials for hackathon demonstration.
+              Add server-side authentication and authorization before deploying publicly with real
+              user data.
             </p>
           </div>
         </div>

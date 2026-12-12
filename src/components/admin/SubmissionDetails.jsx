@@ -277,7 +277,7 @@ export default function SubmissionDetails({
             {images.length > 0
               ? `${images.length} ${images.length === 1 ? 'image' : 'images'} in submission folder`
               : generatedTemplates.length > 0
-                ? `${generatedTemplates.length} generated designs stored in Firestore`
+                ? `${generatedTemplates.length} generated designs saved`
                 : '0 images'}
           </span>
         </div>

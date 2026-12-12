@@ -1,4 +1,4 @@
-"""BriefReady production API: Gemini template generation + Firebase persistence + Admin API."""
+"""BriefReady production API: Gemini template generation + file-based submission storage + Admin API."""
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -34,23 +34,27 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 try:
     from .admin_service import (
-        SUBMISSION_LOGS_DIR,
+        SUBMISSION_STORAGE_DIR,
         compute_dashboard_stats,
         generate_and_store_summary,
-        get_firestore_template_html,
+        get_saved_template_html,
+        get_storage_status,
         get_submission_by_reference_id,
         list_all_submissions,
         resolve_submission_image_path,
+        save_submission_to_disk,
     )
 except ImportError:
     from admin_service import (
-        SUBMISSION_LOGS_DIR,
+        SUBMISSION_STORAGE_DIR,
         compute_dashboard_stats,
         generate_and_store_summary,
-        get_firestore_template_html,
+        get_saved_template_html,
+        get_storage_status,
         get_submission_by_reference_id,
         list_all_submissions,
         resolve_submission_image_path,
+        save_submission_to_disk,
     )
 
 import re
@@ -240,134 +244,18 @@ def generate_templates(project_brief, max_workers=2):
 
 print("BriefReady dynamic HTML generation engine is ready!")
 
-# Firebase Admin SDK configuration (Firestore only)
-db = None
-firebase_error = None
-firebase_service_account_text = os.getenv("FIREBASE_SERVICE_ACCOUNT")
-
-if firebase_service_account_text:
-    try:
-        import firebase_admin
-        from firebase_admin import credentials, firestore
-
-        firebase_service_account = json.loads(firebase_service_account_text)
-        if firebase_admin._apps:
-            firebase_app = firebase_admin.get_app()
-        else:
-            firebase_credential = credentials.Certificate(firebase_service_account)
-            firebase_app = firebase_admin.initialize_app(firebase_credential)
-
-        db = firestore.client(app=firebase_app)
-    except json.JSONDecodeError:
-        firebase_error = "FIREBASE_SERVICE_ACCOUNT must contain valid service-account JSON."
-        print(f"[BriefReady] Warning: {firebase_error}")
-    except Exception as exc:
-        firebase_error = f"Firebase initialization failed: {type(exc).__name__}"
-        print(f"[BriefReady] Warning: {firebase_error}")
+# File-based persistent storage startup check
+startup_storage_status = get_storage_status()
+if startup_storage_status.get("warning"):
+    print(f"[BriefReady] WARNING: {startup_storage_status['warning']}")
 else:
-    firebase_error = "FIREBASE_SERVICE_ACCOUNT is not set; reading local submission-logs only."
-    print(f"[BriefReady] Info: {firebase_error}")
-import re
+    print(
+        f"File-based submission storage ready at '{startup_storage_status['storage_dir']}' "
+        f"(persistent={startup_storage_status['persistent']})."
+    )
 
 
-def _safe_path_part(value, label):
-    value = str(value or "").strip()
-    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", value)
-    if not safe:
-        raise ValueError(f"Invalid {label}.")
-    return safe[:100]
-
-
-def upload_templates_to_firebase(session_id, reference_id, templates):
-    """Save five generated HTML templates in Firestore using small chunks."""
-
-    if not isinstance(templates, list) or len(templates) != 5:
-        raise ValueError("Exactly five generated templates are required.")
-
-    safe_session_id = _safe_path_part(session_id, "session_id")
-    safe_reference_id = _safe_path_part(reference_id, "reference_id")
-
-    saved_templates = []
-    chunk_size = 400 * 1024  # 400 KiB per Firestore document
-
-    try:
-        for index, template in enumerate(templates, start=1):
-            html_content = template.get("html")
-
-            if not isinstance(html_content, str) or "<html" not in html_content.lower():
-                raise ValueError(f"Template {index} does not contain valid HTML.")
-
-            template_id = str(template.get("id") or index)
-            safe_template_id = _safe_path_part(template_id, "template id")
-
-            template_ref = (
-                db.collection("submission_logs")
-                .document(safe_reference_id)
-                .collection("generated_templates")
-                .document(safe_template_id)
-            )
-
-            html_bytes = html_content.encode("utf-8")
-            chunks = [
-                html_bytes[i:i + chunk_size]
-                for i in range(0, len(html_bytes), chunk_size)
-            ]
-
-            # Save template metadata.
-            template_ref.set({
-                "template_id": template_id,
-                "name": str(template.get("name", f"Template {index}"))[:150],
-                "style": str(template.get("style", ""))[:300],
-                "description": str(template.get("description", ""))[:1000],
-                "session_id": safe_session_id,
-                "reference_id": safe_reference_id,
-                "content_type": "text/html; charset=utf-8",
-                "chunk_count": len(chunks),
-                "size_bytes": len(html_bytes),
-            })
-
-            # Save HTML content in separate chunk documents.
-            for chunk_index, chunk in enumerate(chunks):
-                template_ref.collection("chunks").document(
-                    f"chunk_{chunk_index:04d}"
-                ).set({
-                    "index": chunk_index,
-                    "content": chunk.decode("utf-8"),
-                })
-
-            saved_templates.append({
-                "template_id": template_id,
-                "name": str(template.get("name", f"Template {index}"))[:150],
-                "style": str(template.get("style", ""))[:300],
-                "description": str(template.get("description", ""))[:1000],
-                "chunk_count": len(chunks),
-                "size_bytes": len(html_bytes),
-            })
-
-        return saved_templates
-
-    except Exception:
-        # Remove documents created for this submission if saving fails.
-        for item in saved_templates:
-            template_ref = (
-                db.collection("submission_logs")
-                .document(safe_reference_id)
-                .collection("generated_templates")
-                .document(_safe_path_part(item["template_id"], "template id"))
-            )
-
-            for chunk_doc in template_ref.collection("chunks").stream():
-                chunk_doc.reference.delete()
-
-            template_ref.delete()
-
-        raise
-
-
-print("Firestore template storage helper is ready.")
-
-
-app = FastAPI(title="BriefReady Gemini + Firebase API", version="2.0.0")
+app = FastAPI(title="BriefReady API", version="2.1.0")
 
 # Production Vercel origin + local Vite development origins.
 # Additional comma-separated origins can be supplied via FRONTEND_ORIGINS on Render.
@@ -469,12 +357,14 @@ def home():
 
 @app.get("/health")
 def health():
+    storage_status = get_storage_status()
     return {
         "status": "ok",
         "service": "briefready-api",
         "gemini_configured": bool(GEMINI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
-        "firebase_configured": bool(db),
+        "storage_ready": storage_status["ready"],
+        "persistent_storage": storage_status["persistent"],
     }
 
 
@@ -544,8 +434,10 @@ class ProjectDetails(BaseModel):
     website_category: str = Field(default="", max_length=100)
     original_idea: str = Field(default="", max_length=5000)
     target_audience: str = Field(default="", max_length=2000)
+    project_goal: str | None = Field(default=None, max_length=2000)
     visual_style: str = Field(default="", max_length=100)
     color_scheme: ColorScheme = Field(default_factory=ColorScheme)
+    other_preferences: str | None = Field(default=None, max_length=2000)
     selected_features: list[str] = Field(default_factory=list, max_length=30)
 
 
@@ -553,6 +445,7 @@ class SelectedTemplateDetails(BaseModel):
     id: str | int
     name: str = Field(min_length=1, max_length=150)
     style: str = Field(default="", max_length=300)
+    description: str = Field(default="", max_length=1000)
     image_file: str = Field(default="", max_length=300)
     local_image_path: str = Field(default="", max_length=500)
     source_image_path: str = Field(default="", max_length=1000)
@@ -560,19 +453,23 @@ class SelectedTemplateDetails(BaseModel):
 
 class FinalSubmissionRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
-    reference_id: str = Field(min_length=3, max_length=64)
+    reference_id: str | None = Field(default=None, max_length=64)
     submitted_at: str = Field(min_length=10, max_length=64)
     user: UserDetails
     project: ProjectDetails
+    answers: dict[str, Any] = Field(default_factory=dict)
     selected_templates: list[SelectedTemplateDetails] = Field(min_length=1, max_length=20)
     generated_templates: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
 
     @field_validator("reference_id")
     @classmethod
     def safe_reference_id(cls, value):
-        if not re.match(r"^[A-Za-z0-9_-]{3,64}$", value):
+        if value is None or not str(value).strip():
+            return None
+        cleaned = str(value).strip()
+        if not re.match(r"^[A-Za-z0-9_-]{3,64}$", cleaned):
             raise ValueError("Reference ID may contain only letters, numbers, underscores and hyphens.")
-        return value
+        return cleaned
 
     @field_validator("submitted_at")
     @classmethod
@@ -592,82 +489,30 @@ class FinalSubmissionRequest(BaseModel):
 
 @app.post("/api/projects/submit")
 def submit_project_api(request: FinalSubmissionRequest):
-    if db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Firestore is not configured on the backend.",
-        )
-    from firebase_admin import firestore as admin_firestore
-
     with CACHE_LOCK:
-        templates = GENERATED_TEMPLATES_CACHE.get(request.session_id)
+        cached_templates = GENERATED_TEMPLATES_CACHE.get(request.session_id)
 
-    if not templates and request.generated_templates:
-        templates = request.generated_templates
-
-    if not templates:
-        raise HTTPException(
-            status_code=409,
-            detail="Generated templates were not found for this session. Please generate the templates again before submitting."
-        )
-    if len(templates) != 5:
-        raise HTTPException(status_code=409, detail="The session does not contain all five generated templates.")
-
-    uploaded_files = []
-    firestore_doc_ref = db.collection("submission_logs").document(request.reference_id)
-    created_firestore_doc = False
+    templates = cached_templates or request.generated_templates or []
 
     try:
-        # Upload all five HTML documents first. The helper rolls back partial uploads on failure.
-      
-        uploaded_files = upload_templates_to_firebase(
-            request.session_id, request.reference_id, templates
+        saved = save_submission_to_disk(
+            payload_data=request.model_dump(),
+            generated_templates=templates,
         )
-
-        uploaded_by_id = {
-            str(item["template_id"]): item for item in uploaded_files
-        }
-
-        selected_template_records = []
-        for selected in request.selected_templates:
-            selected_data = selected.model_dump()
-            generated_meta = uploaded_by_id.get(str(selected.id))
-
-            if generated_meta:
-                selected_data["chunk_count"] = generated_meta["chunk_count"]
-
-            selected_template_records.append(selected_data)
-
-        firestore_payload = {
-            "reference_id": request.reference_id,
-            "submitted_at": request.submitted_at,
-            "created_at": admin_firestore.SERVER_TIMESTAMP,
-            "session_id": request.session_id,
-            "status": "submitted",
-            "user": request.user.model_dump(),
-            "project": request.project.model_dump(),
-            "selected_templates": selected_template_records,
-        }
-
-        # Create the main submission document.
-        firestore_doc_ref.create(firestore_payload)
-        created_firestore_doc = True
-
-        # Template metadata and HTML chunks have already been saved
-        # by upload_templates_to_firebase() in Firestore.
 
         with CACHE_LOCK:
             GENERATED_TEMPLATES_CACHE.pop(request.session_id, None)
 
         return {
             "success": True,
-            "reference_id": request.reference_id,
+            "reference_id": saved["reference_id"],
             "session_id": request.session_id,
             "status": "submitted",
-            "uploaded_template_count": len(uploaded_files),
-            "storage_type": "firestore",
-            "firestore_collection": "submission_logs",
-            "message": "Project submission and all five HTML templates were saved successfully in Firestore."
+            "storage_type": "filesystem",
+            "saved_template_count": saved["saved_template_count"],
+            "saved_image_count": saved["saved_image_count"],
+            "files": saved["files"],
+            "message": "Project submission and generated design files were saved successfully.",
         }
 
     except HTTPException:
@@ -677,34 +522,13 @@ def submit_project_api(request: FinalSubmissionRequest):
         print("========== FINAL SUBMISSION ERROR ==========")
         traceback.print_exc()
         print("=============================================")
-
-        # Remove template chunks and metadata if submission fails.
-        try:
-            template_docs = firestore_doc_ref.collection(
-                "generated_templates"
-            ).stream()
-
-            for template_doc in template_docs:
-                chunks = template_doc.reference.collection("chunks").stream()
-
-                for chunk in chunks:
-                    chunk.reference.delete()
-
-                template_doc.reference.delete()
-
-            if created_firestore_doc:
-                firestore_doc_ref.delete()
-
-        except Exception:
-            traceback.print_exc()
-
         raise HTTPException(
             status_code=500,
             detail=f"Final submission failed: {str(error)}"
         )
 
 
-print("Final submission + Firestore persistence endpoint is ready.")
+print("Final submission + persistent file storage endpoint is ready.")
 
 
 # ==============================================================================
@@ -722,25 +546,30 @@ class SummaryGenerateRequest(BaseModel):
 @app.get("/api/admin/status")
 def admin_status():
     """Return integration & storage availability without exposing any API secrets."""
-    submissions = list_all_submissions(db=db)
+    submissions = list_all_submissions()
     stats = compute_dashboard_stats(submissions)
+    storage_status = get_storage_status()
 
     return {
         "demo_mode": True,
         "authenticated": False,
         "auth_notice": (
-            "Demo-only unauthenticated admin interface. User submission data remains "
-            "restricted to the backend; add authentication before public deployment."
+            "Demo role-based UI preview. Replace demo credentials with server-side "
+            "authentication before deploying publicly with real user data."
         ),
         "backend_status": "healthy",
         "storage": {
-            "firestore_configured": bool(db),
-            "firestore_message": (
-                "Connected to Cloud Firestore (submission_logs)."
-                if db is not None
-                else (firebase_error or "Firestore is not configured.")
+            "type": "filesystem",
+            "storage_dir": storage_status["storage_dir"],
+            "ready": storage_status["ready"],
+            "persistent": storage_status["persistent"],
+            "env_configured": storage_status["env_configured"],
+            "warning": storage_status["warning"],
+            "message": (
+                f"File-based storage active at {storage_status['storage_dir']}."
+                if storage_status["ready"]
+                else (storage_status["warning"] or "Storage directory unavailable.")
             ),
-            "local_logs_available": SUBMISSION_LOGS_DIR.is_dir(),
             "total_submission_count": stats["total_submissions"],
         },
         "integrations": {
@@ -781,8 +610,8 @@ def admin_status():
 
 @app.get("/api/admin/submissions")
 def admin_list_submissions():
-    """List all submissions from Firestore and/or local submission-logs/ with live stats."""
-    submissions = list_all_submissions(db=db)
+    """List all submissions from file-based storage with live stats."""
+    submissions = list_all_submissions()
     stats = compute_dashboard_stats(submissions)
     return {
         "success": True,
@@ -795,7 +624,7 @@ def admin_list_submissions():
 @app.get("/api/admin/submissions/{reference_id}")
 def admin_get_submission(reference_id: str):
     """Fetch complete structured details for a single submission."""
-    submission = get_submission_by_reference_id(reference_id, db=db)
+    submission = get_submission_by_reference_id(reference_id)
     return {
         "success": True,
         "submission": submission,
@@ -811,7 +640,6 @@ def admin_generate_submission_summary(
     regenerate = bool(body.regenerate) if body else False
     return generate_and_store_summary(
         reference_id,
-        db=db,
         groq_api_key=GROQ_API_KEY,
         groq_model=GROQ_MODEL,
         regenerate=regenerate,
@@ -820,7 +648,7 @@ def admin_generate_submission_summary(
 
 @app.get("/api/admin/submissions/{reference_id}/images/{filename}")
 def admin_get_submission_image(reference_id: str, filename: str):
-    """Safely serve a generated design image from submission-logs/<reference_id>/images/."""
+    """Safely serve a generated design image from the submission's images/ directory."""
     image_path = resolve_submission_image_path(reference_id, filename)
     media_types = {
         ".svg": "image/svg+xml",
@@ -836,8 +664,8 @@ def admin_get_submission_image(reference_id: str, filename: str):
 
 @app.get("/api/admin/submissions/{reference_id}/templates/{template_id}/preview")
 def admin_get_generated_template_preview(reference_id: str, template_id: str):
-    """Serve stored HTML design preview from Firestore generated_templates subcollection."""
-    html_content = get_firestore_template_html(reference_id, template_id, db=db)
+    """Serve stored HTML design preview from the submission's templates/ directory."""
+    html_content = get_saved_template_html(reference_id, template_id)
     return HTMLResponse(content=html_content)
 
 

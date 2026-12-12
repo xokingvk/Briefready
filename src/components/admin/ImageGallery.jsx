@@ -22,7 +22,7 @@ export default function ImageGallery({
   }, [activeImage]);
 
   // Primary gallery comes from the submission's images/ folder.
-  // If none are on disk (e.g. Render + Firestore submissions), show stored Firestore HTML previews or template images.
+  // Falls back to selected template images or saved HTML previews if no images exist on disk.
   const imageItems =
     images.length > 0
       ? images.map((img) => ({
