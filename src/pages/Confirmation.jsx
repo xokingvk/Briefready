@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -37,12 +37,11 @@ export default function Confirmation() {
     selectedTemplates,
     generatedTemplates,
     contactInfo,
-    submissionResult,
     updateContactInfo,
-    setSubmissionResult,
-    resetProject,
+    resetProjectWorkflow,
   } = useProject();
 
+  const [submittedReceipt, setSubmittedReceipt] = useState(null);
   const [editingContact, setEditingContact] = useState(false);
   const [contactDraft, setContactDraft] = useState(
     contactInfo || { fullName: '', email: '', notes: '' }
@@ -50,6 +49,10 @@ export default function Confirmation() {
   const [contactError, setContactError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+
+  useEffect(() => {
+    setContactDraft(contactInfo || { fullName: '', email: '', notes: '' });
+  }, [contactInfo]);
 
   const handleSaveContact = () => {
     if (!contactDraft.fullName?.trim()) {
@@ -92,7 +95,9 @@ export default function Confirmation() {
         generatedTemplates,
         contactInfo,
       });
-      setSubmissionResult(result);
+      setSubmittedReceipt(result);
+      // Clear active workflow state immediately after successful submission so the next project starts fresh.
+      resetProjectWorkflow();
     } catch (err) {
       setSubmitError(err.message || 'Unable to submit your project brief.');
     } finally {
@@ -101,7 +106,10 @@ export default function Confirmation() {
   };
 
   const handleStartNew = () => {
-    resetProject();
+    setSubmittedReceipt(null);
+    setSubmitError('');
+    setContactError('');
+    resetProjectWorkflow();
     navigate('/');
   };
 
@@ -116,7 +124,7 @@ export default function Confirmation() {
       <WorkflowHeader currentStep="confirmation" />
 
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 sm:px-6 sm:py-14">
-        {submissionResult ? (
+        {submittedReceipt ? (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -132,14 +140,14 @@ export default function Confirmation() {
             </h1>
             <p className="mx-auto mt-2.5 max-w-lg text-sm leading-relaxed text-[#555B64]">
               Your structured requirements and selected homepage{' '}
-              {submissionResult.selectedTemplates?.length > 1 ? 'templates' : 'template'} (
+              {submittedReceipt.selectedTemplates?.length > 1 ? 'templates' : 'template'} (
               <span className="font-medium text-[#1C1E21]">
-                {submissionResult.selectedTemplates?.map((t) => t.name).join(', ') ||
-                  submissionResult.selectedTemplate?.name}
+                {submittedReceipt.selectedTemplates?.map((t) => t.name).join(', ') ||
+                  submittedReceipt.selectedTemplate?.name}
               </span>
               ) have been prepared for{' '}
               <span className="font-medium text-[#1C1E21]">
-                {submissionResult.contactInfo?.email}
+                {submittedReceipt.contactInfo?.email}
               </span>
               .
             </p>
@@ -148,13 +156,13 @@ export default function Confirmation() {
               <div className="flex items-center justify-between py-1">
                 <span>Reference ID</span>
                 <span className="font-mono font-semibold text-[#1C1E21]">
-                  {submissionResult.referenceId}
+                  {submittedReceipt.referenceId}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1">
                 <span>Submitted</span>
                 <span>
-                  {new Date(submissionResult.submittedAt).toLocaleString()}
+                  {new Date(submittedReceipt.submittedAt).toLocaleString()}
                 </span>
               </div>
               <div className="mt-2 border-t border-[#E6E8EC] pt-2 text-[11px] text-[#6E747E]">
@@ -172,6 +180,10 @@ export default function Confirmation() {
               </button>
               <Link
                 to="/"
+                onClick={() => {
+                  setSubmittedReceipt(null);
+                  resetProjectWorkflow();
+                }}
                 className="rounded-lg border border-[#D9DCE2] bg-white px-5 py-2.5 text-sm font-medium text-[#1C1E21] transition-colors hover:bg-[#FAFAF8]"
               >
                 Back to Home

@@ -1,26 +1,31 @@
-import { ChevronRight, Sparkles } from 'lucide-react';
+import { Check, ChevronRight, Sparkles } from 'lucide-react';
 import {
   formatCategoryLabel,
   formatSubmissionDate,
-  formatVisualStyleLabel,
+  getDeliveryStatus,
   valueOrNotProvided,
 } from '../../services/adminApi';
+import { DeliveryStatusBadge } from './DeliveryBadge';
 
-export default function SubmissionTable({ submissions, onSelectSubmission }) {
+export default function SubmissionTable({
+  submissions,
+  onSelectSubmission,
+  onRequestDeliveryChange,
+}) {
   return (
     <div className="overflow-hidden rounded-xl border border-[#E6E8EC] bg-white shadow-[0_1px_3px_rgba(16,24,40,0.03)]">
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[960px] border-collapse text-left">
+        <table className="w-full min-w-[1020px] border-collapse text-left">
           <thead>
             <tr className="border-b border-[#E6E8EC] bg-[#FAFAF8] text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
               <th className="px-4 py-3">Reference ID</th>
-              <th className="px-4 py-3">User</th>
               <th className="px-4 py-3">Project Name</th>
+              <th className="px-4 py-3">User</th>
               <th className="px-4 py-3">Category</th>
-              <th className="px-4 py-3">Visual Style</th>
-              <th className="px-4 py-3">Primary Colour</th>
+              <th className="px-4 py-3">Templates</th>
               <th className="px-4 py-3">Submitted</th>
-              <th className="px-4 py-3">AI Summary</th>
+              <th className="px-4 py-3">Delivery Status</th>
+              <th className="px-4 py-3">Action</th>
               <th className="px-4 py-3 text-right">Details</th>
             </tr>
           </thead>
@@ -29,7 +34,11 @@ export default function SubmissionTable({ submissions, onSelectSubmission }) {
             {submissions.map((item) => {
               const user = item.user || {};
               const project = item.project || {};
-              const primaryColor = project.color_scheme?.primary;
+              const deliveryStatus = getDeliveryStatus(item);
+              const isDelivered = deliveryStatus === 'delivered';
+              const selectedCount = Array.isArray(item.selected_templates)
+                ? item.selected_templates.length
+                : 0;
               const hasAiSummary = Boolean(item.ai_summary?.available);
 
               return (
@@ -52,6 +61,21 @@ export default function SubmissionTable({ submissions, onSelectSubmission }) {
                   </td>
 
                   <td className="px-4 py-3.5 align-middle">
+                    <div className="flex items-center gap-2">
+                      <p className="font-medium text-[#1C1E21]">
+                        {valueOrNotProvided(project.project_name)}
+                      </p>
+                      {hasAiSummary && (
+                        <Sparkles
+                          className="h-3.5 w-3.5 shrink-0 text-[#2F6F5E]"
+                          title="AI Summary Ready"
+                          aria-label="AI Summary Ready"
+                        />
+                      )}
+                    </div>
+                  </td>
+
+                  <td className="px-4 py-3.5 align-middle">
                     <p className="font-medium text-[#1C1E21]">
                       {valueOrNotProvided(user.full_name)}
                     </p>
@@ -60,34 +84,12 @@ export default function SubmissionTable({ submissions, onSelectSubmission }) {
                     </p>
                   </td>
 
-                  <td className="px-4 py-3.5 align-middle">
-                    <p className="font-medium text-[#1C1E21]">
-                      {valueOrNotProvided(project.project_name)}
-                    </p>
-                  </td>
-
                   <td className="px-4 py-3.5 align-middle whitespace-nowrap text-xs font-medium text-[#555B64]">
                     {formatCategoryLabel(project.website_category)}
                   </td>
 
                   <td className="px-4 py-3.5 align-middle whitespace-nowrap text-xs text-[#555B64]">
-                    {formatVisualStyleLabel(project.visual_style)}
-                  </td>
-
-                  <td className="px-4 py-3.5 align-middle whitespace-nowrap">
-                    {primaryColor ? (
-                      <span className="inline-flex items-center gap-2">
-                        <span
-                          className="h-4 w-4 rounded-sm border border-black/15"
-                          style={{ backgroundColor: primaryColor }}
-                        />
-                        <span className="font-mono text-xs text-[#555B64]">
-                          {primaryColor}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="text-xs text-[#8B929C]">Not provided</span>
-                    )}
+                    {selectedCount} selected
                   </td>
 
                   <td className="px-4 py-3.5 align-middle whitespace-nowrap text-xs text-[#555B64]">
@@ -95,15 +97,34 @@ export default function SubmissionTable({ submissions, onSelectSubmission }) {
                   </td>
 
                   <td className="px-4 py-3.5 align-middle whitespace-nowrap">
-                    {hasAiSummary ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-[#CFE3DC] bg-[#EDF5F2] px-2 py-0.5 text-xs font-medium text-[#2F6F5E]">
-                        <Sparkles className="h-3 w-3" aria-hidden="true" />
-                        Ready
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center rounded-md border border-[#E2E4E9] bg-[#F4F5F7] px-2 py-0.5 text-xs font-medium text-[#6E747E]">
-                        Not generated
-                      </span>
+                    <DeliveryStatusBadge status={deliveryStatus} />
+                  </td>
+
+                  <td className="px-4 py-3.5 align-middle whitespace-nowrap">
+                    {onRequestDeliveryChange && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRequestDeliveryChange(
+                            item,
+                            isDelivered ? 'pending' : 'delivered'
+                          );
+                        }}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${isDelivered
+                            ? 'border border-[#CFE3DC] bg-[#EDF5F2] text-[#2F6F5E] hover:bg-[#DFECE7]'
+                            : 'bg-[#3B5BDB] text-white hover:bg-[#324EC2]'
+                          }`}
+                      >
+                        {isDelivered ? (
+                          <>
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            Delivered
+                          </>
+                        ) : (
+                          'Mark as Delivered'
+                        )}
+                      </button>
                     )}
                   </td>
 
@@ -122,4 +143,3 @@ export default function SubmissionTable({ submissions, onSelectSubmission }) {
     </div>
   );
 }
-

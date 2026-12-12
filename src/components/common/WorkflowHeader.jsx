@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, LogOut } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useProject } from '../../context/ProjectContext';
 import Logo from './Logo';
 
 const WORKFLOW_STEPS = [
@@ -14,9 +15,32 @@ const WORKFLOW_STEPS = [
 export default function WorkflowHeader({ currentStep }) {
   const currentIndex = WORKFLOW_STEPS.findIndex((s) => s.id === currentStep);
   const { logout } = useAuth();
+  const {
+    projectIdea,
+    answers,
+    selectedTemplates,
+    resetProjectWorkflow,
+  } = useProject();
   const navigate = useNavigate();
 
+  const hasActiveWorkflowData =
+    Boolean(projectIdea) ||
+    Object.keys(answers || {}).length > 0 ||
+    (selectedTemplates || []).length > 0;
+
+  const handleExitWorkflow = () => {
+    if (hasActiveWorkflowData) {
+      const confirmed = window.confirm(
+        'Exit project creation? Unfinished project details will be cleared.'
+      );
+      if (!confirmed) return;
+    }
+    resetProjectWorkflow();
+    navigate('/', { replace: true });
+  };
+
   const handleLogout = () => {
+    resetProjectWorkflow();
     logout();
     navigate('/login', { replace: true });
   };
@@ -48,14 +72,14 @@ export default function WorkflowHeader({ currentStep }) {
                   <span
                     aria-current={isActive ? 'step' : undefined}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${isActive
-                        ? 'bg-[#EEF2FF] text-[#3B5BDB]'
-                        : 'text-[#8B929C]'
+                      ? 'bg-[#EEF2FF] text-[#3B5BDB]'
+                      : 'text-[#8B929C]'
                       }`}
                   >
                     <span
                       className={`flex h-4 w-4 items-center justify-center rounded-sm text-[11px] font-semibold ${isActive
-                          ? 'bg-[#3B5BDB] text-white'
-                          : 'bg-[#ECEEF2] text-[#6E747E]'
+                        ? 'bg-[#3B5BDB] text-white'
+                        : 'bg-[#ECEEF2] text-[#6E747E]'
                         }`}
                     >
                       {index + 1}
@@ -85,12 +109,13 @@ export default function WorkflowHeader({ currentStep }) {
               </span>
             </span>
           )}
-          <Link
-            to="/"
-            className="rounded-lg border border-[#D9DCE2] bg-white px-3 py-1.5 text-xs font-medium text-[#555B64] transition-colors hover:border-[#C5CAD3] hover:text-[#1C1E21]"
+          <button
+            type="button"
+            onClick={handleExitWorkflow}
+            className="cursor-pointer rounded-lg border border-[#D9DCE2] bg-white px-3 py-1.5 text-xs font-medium text-[#555B64] transition-colors hover:border-[#C5CAD3] hover:text-[#1C1E21]"
           >
             Exit to Home
-          </Link>
+          </button>
           <button
             type="button"
             onClick={handleLogout}

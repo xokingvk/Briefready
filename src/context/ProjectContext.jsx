@@ -7,7 +7,27 @@ import {
 } from 'react';
 import { MOCK_QUESTIONS } from '../mock/questions';
 
-const SESSION_STORAGE_KEY = 'briefready_active_session';
+export const SESSION_STORAGE_KEY = 'briefready_active_session';
+export const SUBMISSION_LOGS_STORAGE_KEY = 'briefready_submission_logs';
+
+const EMPTY_CONTACT = {
+  fullName: '',
+  email: '',
+  notes: '',
+};
+
+export function clearPersistedProjectStorage() {
+  try {
+    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors in restricted browsing modes
+  }
+  try {
+    window.localStorage.removeItem(SUBMISSION_LOGS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors in restricted browsing modes
+  }
+}
 
 function loadInitialState() {
   try {
@@ -37,19 +57,29 @@ export function ProjectProvider({ children }) {
     Array.isArray(saved?.generatedTemplates) ? saved.generatedTemplates : []
   );
   const [contactInfo, setContactInfo] = useState(
-    saved?.contactInfo ?? {
-      fullName: '',
-      email: '',
-      notes: '',
-    }
+    saved?.contactInfo ?? { ...EMPTY_CONTACT }
   );
   const [submissionResult, setSubmissionResult] = useState(
     saved?.submissionResult ?? null
   );
 
-  // Persist workflow state in sessionStorage so refreshes or HMR never lose progress
+  // Persist active workflow state in sessionStorage so refreshes or back navigation preserve progress.
+  // When completely empty, remove the key so no stale session lingers.
   useEffect(() => {
+    const hasActiveData =
+      Boolean(sessionId) ||
+      Boolean(projectIdea) ||
+      Object.keys(answers).length > 0 ||
+      selectedTemplates.length > 0 ||
+      generatedTemplates.length > 0 ||
+      Boolean(contactInfo?.fullName || contactInfo?.email || contactInfo?.notes) ||
+      Boolean(submissionResult);
+
     try {
+      if (!hasActiveData) {
+        window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        return;
+      }
       window.sessionStorage.setItem(
         SESSION_STORAGE_KEY,
         JSON.stringify({
@@ -77,11 +107,33 @@ export function ProjectProvider({ children }) {
     submissionResult,
   ]);
 
-  const initializeSession = useCallback(({ sessionId: newId, projectIdea: idea }) => {
+  const resetProjectWorkflow = useCallback(() => {
+    setSessionId(null);
+    setProjectIdea('');
+    setAnswers({});
+    setCurrentQuestionIndex(0);
+    setSelectedTemplates([]);
+    setGeneratedTemplates([]);
+    setContactInfo({ ...EMPTY_CONTACT });
+    setSubmissionResult(null);
+    clearPersistedProjectStorage();
+  }, []);
+
+  const startNewProjectWorkflow = useCallback(({ sessionId: newId, projectIdea: idea }) => {
+    clearPersistedProjectStorage();
     setSessionId(newId);
     setProjectIdea(idea);
+    setAnswers({});
+    setCurrentQuestionIndex(0);
+    setSelectedTemplates([]);
+    setGeneratedTemplates([]);
+    setContactInfo({ ...EMPTY_CONTACT });
     setSubmissionResult(null);
   }, []);
+
+  const initializeSession = useCallback(({ sessionId: newId, projectIdea: idea }) => {
+    startNewProjectWorkflow({ sessionId: newId, projectIdea: idea });
+  }, [startNewProjectWorkflow]);
 
   const updateProjectIdea = useCallback((idea) => {
     setProjectIdea(idea);
@@ -120,22 +172,6 @@ export function ProjectProvider({ children }) {
     });
   }, []);
 
-  const resetProject = useCallback(() => {
-    setSessionId(null);
-    setProjectIdea('');
-    setAnswers({});
-    setCurrentQuestionIndex(0);
-    setSelectedTemplates([]);
-    setGeneratedTemplates([]);
-    setContactInfo({ fullName: '', email: '', notes: '' });
-    setSubmissionResult(null);
-    try {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
-
   const value = {
     sessionId,
     projectIdea,
@@ -148,6 +184,7 @@ export function ProjectProvider({ children }) {
     contactInfo,
     submissionResult,
     initializeSession,
+    startNewProjectWorkflow,
     updateProjectIdea,
     saveAnswer,
     setCurrentQuestionIndex,
@@ -156,7 +193,8 @@ export function ProjectProvider({ children }) {
     toggleTemplateSelection,
     updateContactInfo,
     setSubmissionResult,
-    resetProject,
+    resetProjectWorkflow,
+    resetProject: resetProjectWorkflow,
   };
 
   return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>;

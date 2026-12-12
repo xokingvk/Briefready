@@ -5,38 +5,36 @@ import {
   useMemo,
   useState,
 } from 'react';
+import { apiFetchJson } from '../config/api';
+import { clearPersistedProjectStorage } from './ProjectContext';
 
 /**
- * Demo-only client authentication context for BriefReady hackathon showcase.
+ * Demo-only role authentication context for BriefReady hackathon showcase.
  *
  * SECURITY NOTE:
- * These hardcoded credentials and localStorage session state are temporary
- * demo scaffolding only and do not provide real security. Before public
- * deployment with real user data, replace this with server-side authentication,
- * password hashing, and backend role-based authorization.
+ * Demo credentials (admin/123, user/123) are verified by FastAPI (/api/auth/login)
+ * which issues an HMAC-signed token used to authorize admin backend endpoints.
+ * Replace demo credentials with database-backed users and password hashing
+ * before deploying publicly with real user data.
  */
 
 const AUTH_STORAGE_KEY = 'briefready_demo_auth_session';
-
-const DEMO_ACCOUNTS = {
-  admin: {
-    username: 'admin',
-    password: '123',
-    role: 'admin',
-    displayName: 'Admin',
-  },
-  user: {
-    username: 'user',
-    password: '123',
-    role: 'user',
-    displayName: 'User',
-  },
-};
 
 export function getHomeRouteForRole(role) {
   if (role === 'admin') return '/admin';
   if (role === 'user') return '/';
   return '/login';
+}
+
+export function getStoredAuthToken() {
+  try {
+    const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.token === 'string' && parsed.token ? parsed.token : null;
+  } catch {
+    return null;
+  }
 }
 
 function loadStoredSession() {
@@ -47,12 +45,15 @@ function loadStoredSession() {
     if (
       parsed &&
       (parsed.role === 'admin' || parsed.role === 'user') &&
-      typeof parsed.username === 'string'
+      typeof parsed.username === 'string' &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0
     ) {
       return {
         username: parsed.username,
         role: parsed.role,
         displayName: parsed.role === 'admin' ? 'Admin' : 'User',
+        token: parsed.token,
       };
     }
     return null;
@@ -67,12 +68,13 @@ function saveStoredSession(session) {
       window.localStorage.removeItem(AUTH_STORAGE_KEY);
       return;
     }
-    // Store only non-sensitive role/display metadata; never store passwords or API keys.
+    // Store only non-sensitive role/token metadata; never store passwords or API keys.
     window.localStorage.setItem(
       AUTH_STORAGE_KEY,
       JSON.stringify({
         username: session.username,
         role: session.role,
+        token: session.token,
         loggedInAt: new Date().toISOString(),
       })
     );
@@ -86,7 +88,7 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => loadStoredSession());
 
-  const login = useCallback((usernameInput, passwordInput) => {
+  const login = useCallback(async (usernameInput, passwordInput) => {
     const normalizedUsername = String(usernameInput || '').trim().toLowerCase();
     const rawPassword = String(passwordInput || '');
 
@@ -97,40 +99,52 @@ export function AuthProvider({ children }) {
       };
     }
 
-    const matchedAccount = DEMO_ACCOUNTS[normalizedUsername];
-    if (!matchedAccount || matchedAccount.password !== rawPassword) {
+    try {
+      const data = await apiFetchJson('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: normalizedUsername,
+          password: rawPassword,
+        }),
+      });
+
+      const sessionUser = {
+        username: data.username,
+        role: data.role,
+        displayName: data.display_name || (data.role === 'admin' ? 'Admin' : 'User'),
+        token: data.token,
+      };
+
+      // Clear any leftover project workflow state so each login starts fresh.
+      clearPersistedProjectStorage();
+      setUser(sessionUser);
+      saveStoredSession(sessionUser);
+
+      return {
+        ok: true,
+        user: sessionUser,
+        role: sessionUser.role,
+        redirectTo: getHomeRouteForRole(sessionUser.role),
+      };
+    } catch (err) {
       return {
         ok: false,
-        error: 'Invalid username or password.',
+        error: err?.message || 'Invalid username or password.',
       };
     }
-
-    const sessionUser = {
-      username: matchedAccount.username,
-      role: matchedAccount.role,
-      displayName: matchedAccount.displayName,
-    };
-
-    setUser(sessionUser);
-    saveStoredSession(sessionUser);
-
-    return {
-      ok: true,
-      user: sessionUser,
-      role: sessionUser.role,
-      redirectTo: getHomeRouteForRole(sessionUser.role),
-    };
   }, []);
 
   const logout = useCallback(() => {
     setUser(null);
     saveStoredSession(null);
+    clearPersistedProjectStorage();
   }, []);
 
   const value = useMemo(
     () => ({
       user,
       role: user?.role || null,
+      token: user?.token || null,
       isAuthenticated: Boolean(user),
       login,
       logout,
@@ -149,4 +163,3 @@ export function useAuth() {
   }
   return context;
 }
-

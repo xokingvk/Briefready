@@ -87,6 +87,7 @@ export default function Questions() {
   const [inlineIdeaError, setInlineIdeaError] = useState('');
 
   const incomingIdea = location.state?.projectIdea;
+  const isNewProject = Boolean(location.state?.isNewProject);
   const editQuestionId = location.state?.editQuestionId;
   const returnToReview = Boolean(location.state?.returnToReview);
 
@@ -95,9 +96,11 @@ export default function Questions() {
     let active = true;
 
     async function ensureSession() {
-      if (incomingIdea && (incomingIdea !== projectIdea || !sessionId)) {
+      if (incomingIdea && (isNewProject || incomingIdea !== projectIdea || !sessionId)) {
         try {
           setLoading(true);
+          setLoadError('');
+          setValidationError('');
           const session = await submitProjectIdea(incomingIdea);
           if (!active) return;
           initializeSession({
@@ -118,7 +121,7 @@ export default function Questions() {
     return () => {
       active = false;
     };
-  }, [incomingIdea, projectIdea, sessionId, initializeSession, setCurrentQuestionIndex]);
+  }, [incomingIdea, isNewProject, projectIdea, sessionId, initializeSession, setCurrentQuestionIndex]);
 
   // Jump to requested question when coming from Review "Edit"
   useEffect(() => {

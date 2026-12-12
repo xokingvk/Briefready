@@ -433,6 +433,10 @@ def save_submission_to_disk(
             "questionnaire_answers": payload_data.get("answers")
             if isinstance(payload_data.get("answers"), dict)
             else {},
+            "delivery": {
+                "status": "pending",
+                "delivered_at": None,
+            },
             "selected_templates": normalized_selected,
             "generated_templates": saved_html_templates,
         }
@@ -742,6 +746,20 @@ def _normalize_ai_summary(raw_summary: Any) -> dict[str, Any]:
     }
 
 
+def _normalize_delivery(raw_delivery: Any) -> dict[str, Any]:
+    if isinstance(raw_delivery, dict):
+        status = _safe_str(raw_delivery.get("status")).lower()
+        if status == "delivered":
+            return {
+                "status": "delivered",
+                "delivered_at": _safe_str(raw_delivery.get("delivered_at")) or None,
+            }
+    return {
+        "status": "pending",
+        "delivered_at": None,
+    }
+
+
 def _merge_dicts(primary: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
     merged = dict(fallback or {})
     for key, val in (primary or {}).items():
@@ -915,11 +933,13 @@ def _build_normalized_submission(reference_id: str, local_dir: Path) -> dict[str
 
     raw_ai_summary = local_ai_summary or combined.get("ai_summary")
     ai_summary = _normalize_ai_summary(raw_ai_summary)
+    delivery = _normalize_delivery(combined.get("delivery"))
 
     return {
         "reference_id": reference_id,
         "submitted_at": _safe_str(combined.get("submitted_at")),
         "status": _safe_str(combined.get("status")) or "submitted",
+        "delivery": delivery,
         "source": "filesystem",
         "has_readme": readme_path.is_file(),
         "has_user_details_json": (local_dir / "user-details.json").is_file(),
@@ -1020,6 +1040,8 @@ def compute_dashboard_stats(submissions: list[dict[str, Any]]) -> dict[str, int]
     todays_count = 0
     recent_count = 0
     ai_summary_count = 0
+    pending_count = 0
+    delivered_count = 0
 
     for item in submissions:
         dt = _parse_iso_datetime(item.get("submitted_at"))
@@ -1032,13 +1054,81 @@ def compute_dashboard_stats(submissions: list[dict[str, Any]]) -> dict[str, int]
                 recent_count += 1
         if item.get("ai_summary", {}).get("available"):
             ai_summary_count += 1
+        delivery_status = item.get("delivery", {}).get("status", "pending")
+        if delivery_status == "delivered":
+            delivered_count += 1
+        else:
+            pending_count += 1
 
     return {
         "total_submissions": len(submissions),
+        "pending_submissions": pending_count,
+        "delivered_submissions": delivered_count,
         "todays_submissions": todays_count,
         "recent_submissions": recent_count,
         "ai_summaries_available": ai_summary_count,
         "recent_window_days": 7,
+    }
+
+
+def update_submission_delivery_status(reference_id: str, requested_status: str) -> dict[str, Any]:
+    """Update a submission's delivery status and timestamp inside user-details.json."""
+    ref_id = validate_reference_id(reference_id)
+    normalized_status = _safe_str(requested_status).lower()
+    if normalized_status not in {"pending", "delivered"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Delivery status must be 'pending' or 'delivered'.",
+        )
+
+    if not SUBMISSION_STORAGE_DIR.is_dir():
+        raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
+
+    with STORAGE_WRITE_LOCK:
+        target_dir = (SUBMISSION_STORAGE_DIR / ref_id).resolve()
+        if target_dir.parent != SUBMISSION_STORAGE_DIR.resolve() or not target_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
+
+        details_path = target_dir / "user-details.json"
+        if details_path.is_file():
+            existing_json = _read_json_safe(details_path)
+            if existing_json is None:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Submission user-details.json is corrupted and could not be parsed.",
+                )
+            record = dict(existing_json)
+        elif (target_dir / "README.md").is_file() or (target_dir / "images").is_dir():
+            # Preserve parsed structure if only README.md existed previously.
+            normalized = _build_normalized_submission(ref_id, target_dir)
+            record = {
+                "reference_id": normalized["reference_id"],
+                "submitted_at": normalized["submitted_at"],
+                "status": normalized["status"],
+                "user": normalized["user"],
+                "project": normalized["project"],
+                "selected_templates": normalized["selected_templates"],
+            }
+        else:
+            raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
+
+        delivered_at = (
+            datetime.now(timezone.utc).isoformat()
+            if normalized_status == "delivered"
+            else None
+        )
+        delivery_record = {
+            "status": normalized_status,
+            "delivered_at": delivered_at,
+        }
+        record["delivery"] = delivery_record
+
+        details_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    return {
+        "success": True,
+        "reference_id": ref_id,
+        "delivery": delivery_record,
     }
 
 

@@ -5,7 +5,7 @@ import { motion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowRight,
-  Calendar,
+  CheckCircle2,
   Clock,
   FolderKanban,
   Inbox,
@@ -15,6 +15,7 @@ import {
 import AdminHeader from '../components/admin/AdminHeader';
 import AdminSidebar from '../components/admin/AdminSidebar';
 import AIConfiguration from '../components/admin/AIConfiguration';
+import { DeliveryConfirmModal, DeliveryStatusBadge } from '../components/admin/DeliveryBadge';
 import SearchFilter from '../components/admin/SearchFilter';
 import StatCard from '../components/admin/StatCard';
 import SubmissionCard from '../components/admin/SubmissionCard';
@@ -26,6 +27,8 @@ import {
   fetchAdminSubmissions,
   formatCategoryLabel,
   formatSubmissionDate,
+  getDeliveryStatus,
+  updateSubmissionDeliveryStatus,
   valueOrNotProvided,
 } from '../services/adminApi';
 
@@ -83,6 +86,8 @@ export default function Admin() {
   const [submissions, setSubmissions] = useState([]);
   const [stats, setStats] = useState({
     total_submissions: 0,
+    pending_submissions: 0,
+    delivered_submissions: 0,
     todays_submissions: 0,
     recent_submissions: 0,
     ai_summaries_available: 0,
@@ -102,10 +107,17 @@ export default function Admin() {
   // Search, filter & sort state
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [deliveryFilter, setDeliveryFilter] = useState('all');
   const [styleFilter, setStyleFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('all');
   const [sortBy, setSortBy] = useState('newest');
   const [viewMode, setViewMode] = useState('table');
+
+  // Delivery confirmation & notification state
+  const [deliveryConfirmTarget, setDeliveryConfirmTarget] = useState(null);
+  const [updatingDelivery, setUpdatingDelivery] = useState(false);
+  const [deliveryMessage, setDeliveryMessage] = useState('');
+  const [deliveryError, setDeliveryError] = useState('');
 
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -161,6 +173,8 @@ export default function Admin() {
   }, [loadSubmissions, loadStatus]);
 
   useEffect(() => {
+    setDeliveryMessage('');
+    setDeliveryError('');
     if (referenceId) {
       loadSingleSubmission(referenceId);
     } else {
@@ -168,6 +182,65 @@ export default function Admin() {
       setDetailError('');
     }
   }, [referenceId, loadSingleSubmission]);
+
+  const handleRequestDeliveryChange = useCallback((submission, nextStatus) => {
+    setDeliveryError('');
+    setDeliveryConfirmTarget({
+      referenceId: submission.reference_id,
+      projectName: submission.project?.project_name || 'Untitled Project',
+      nextStatus,
+    });
+  }, []);
+
+  const handleConfirmDeliveryChange = useCallback(async () => {
+    if (!deliveryConfirmTarget) return;
+    const { referenceId: targetRef, nextStatus } = deliveryConfirmTarget;
+
+    setUpdatingDelivery(true);
+    setDeliveryError('');
+    setDeliveryMessage('');
+
+    try {
+      const result = await updateSubmissionDeliveryStatus(targetRef, nextStatus);
+      const nextDelivery = result.delivery || { status: nextStatus, delivered_at: null };
+
+      setDetailSubmission((prev) =>
+        prev && prev.reference_id === targetRef
+          ? { ...prev, delivery: nextDelivery }
+          : prev
+      );
+
+      setSubmissions((prev) => {
+        const updated = prev.map((item) =>
+          item.reference_id === targetRef
+            ? { ...item, delivery: nextDelivery }
+            : item
+        );
+        const deliveredCount = updated.filter(
+          (item) => getDeliveryStatus(item) === 'delivered'
+        ).length;
+        const pendingCount = updated.length - deliveredCount;
+        setStats((prevStats) => ({
+          ...prevStats,
+          pending_submissions: pendingCount,
+          delivered_submissions: deliveredCount,
+        }));
+        return updated;
+      });
+
+      setDeliveryMessage(
+        nextStatus === 'delivered'
+          ? `Submission ${targetRef} marked as Delivered.`
+          : `Submission ${targetRef} reverted to Pending.`
+      );
+      setDeliveryConfirmTarget(null);
+    } catch (err) {
+      setDeliveryError(err.message || 'Unable to update delivery status.');
+      setDeliveryConfirmTarget(null);
+    } finally {
+      setUpdatingDelivery(false);
+    }
+  }, [deliveryConfirmTarget]);
 
   const handleRefreshAll = () => {
     loadSubmissions();
@@ -245,6 +318,13 @@ export default function Admin() {
         return false;
       }
 
+      if (
+        deliveryFilter !== 'all' &&
+        getDeliveryStatus(item) !== deliveryFilter
+      ) {
+        return false;
+      }
+
       if (styleFilter !== 'all' && (project.visual_style || '') !== styleFilter) {
         return false;
       }
@@ -263,13 +343,21 @@ export default function Admin() {
         return nameA.localeCompare(nameB);
       }
 
+      if (sortBy === 'delivery_pending' || sortBy === 'delivery_delivered') {
+        const rankA = getDeliveryStatus(a) === 'pending' ? 0 : 1;
+        const rankB = getDeliveryStatus(b) === 'pending' ? 0 : 1;
+        if (rankA !== rankB) {
+          return sortBy === 'delivery_pending' ? rankA - rankB : rankB - rankA;
+        }
+      }
+
       const timeA = new Date(a.submitted_at || 0).getTime() || 0;
       const timeB = new Date(b.submitted_at || 0).getTime() || 0;
       return sortBy === 'oldest' ? timeA - timeB : timeB - timeA;
     });
 
     return matched;
-  }, [submissions, searchQuery, categoryFilter, styleFilter, dateFilter, sortBy]);
+  }, [submissions, searchQuery, categoryFilter, deliveryFilter, styleFilter, dateFilter, sortBy]);
 
   const recentSubmissions = useMemo(() => {
     return submissions.slice(0, 5);
@@ -278,6 +366,7 @@ export default function Admin() {
   const resetFilters = () => {
     setSearchQuery('');
     setCategoryFilter('all');
+    setDeliveryFilter('all');
     setStyleFilter('all');
     setDateFilter('all');
     setSortBy('newest');
@@ -342,6 +431,45 @@ export default function Admin() {
             </div>
           )}
 
+          {/* Delivery update feedback banners */}
+          {deliveryError && (
+            <div
+              role="alert"
+              className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-[#C92A2A]/25 bg-[#FFF5F5] px-4 py-3 text-sm text-[#C92A2A]"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{deliveryError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeliveryError('')}
+                className="cursor-pointer text-xs font-medium underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {deliveryMessage && !referenceId && (
+            <div
+              role="status"
+              className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-[#CFE3DC] bg-[#EDF5F2] px-4 py-3 text-sm text-[#2F6F5E]"
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{deliveryMessage}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeliveryMessage('')}
+                className="cursor-pointer text-xs font-medium underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {/* VIEW 1: Individual Submission Detail View */}
           {referenceId ? (
             loadingDetail ? (
@@ -381,8 +509,10 @@ export default function Admin() {
               <SubmissionDetails
                 submission={detailSubmission}
                 groqConfigured={groqConfigured}
+                deliverySuccessMessage={deliveryMessage}
                 onBack={() => navigate('/admin/submissions')}
                 onSummaryUpdated={handleSummaryUpdated}
+                onRequestDeliveryChange={handleRequestDeliveryChange}
               />
             ) : null
           ) : activeSection === 'settings' ? (
@@ -432,6 +562,7 @@ export default function Admin() {
                       key={item.reference_id}
                       submission={item}
                       onSelect={openSubmissionDetail}
+                      onRequestDeliveryChange={handleRequestDeliveryChange}
                       index={idx}
                     />
                   ))}
@@ -446,6 +577,8 @@ export default function Admin() {
                 onSearchChange={setSearchQuery}
                 categoryFilter={categoryFilter}
                 onCategoryChange={setCategoryFilter}
+                deliveryFilter={deliveryFilter}
+                onDeliveryChange={setDeliveryFilter}
                 styleFilter={styleFilter}
                 onStyleChange={setStyleFilter}
                 dateFilter={dateFilter}
@@ -496,6 +629,7 @@ export default function Admin() {
                       key={item.reference_id}
                       submission={item}
                       onSelect={openSubmissionDetail}
+                      onRequestDeliveryChange={handleRequestDeliveryChange}
                       index={idx}
                     />
                   ))}
@@ -506,6 +640,7 @@ export default function Admin() {
                     <SubmissionTable
                       submissions={filteredSubmissions}
                       onSelectSubmission={openSubmissionDetail}
+                      onRequestDeliveryChange={handleRequestDeliveryChange}
                     />
                   </div>
                   <div className="grid grid-cols-1 gap-4 md:hidden">
@@ -514,6 +649,7 @@ export default function Admin() {
                         key={item.reference_id}
                         submission={item}
                         onSelect={openSubmissionDetail}
+                        onRequestDeliveryChange={handleRequestDeliveryChange}
                         index={idx}
                       />
                     ))}
@@ -524,42 +660,35 @@ export default function Admin() {
           ) : (
             /* VIEW 5: Overview Dashboard */
             <div className="space-y-8">
-              {/* 4 Overview Statistics Cards */}
+              {/* Delivery Tracking Statistics Cards */}
               <section aria-label="Overview statistics">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <StatCard
                     label="Total Submissions"
                     value={stats.total_submissions}
-                    sublabel="All recorded project briefs"
+                    sublabel={`${stats.ai_summaries_available} with AI summaries`}
                     icon={FolderKanban}
                     loading={loadingList}
-                    accent
+                    tone="blue"
                     index={0}
                   />
                   <StatCard
-                    label="Today's Submissions"
-                    value={stats.todays_submissions}
-                    sublabel="Submitted today (UTC)"
-                    icon={Calendar}
+                    label="Pending Projects"
+                    value={stats.pending_submissions ?? 0}
+                    sublabel="Awaiting delivery completion"
+                    icon={Clock}
                     loading={loadingList}
+                    tone="amber"
                     index={1}
                   />
                   <StatCard
-                    label="Recent Submissions"
-                    value={stats.recent_submissions}
-                    sublabel={`Within the last ${stats.recent_window_days || 7} days`}
-                    icon={Clock}
+                    label="Delivered Projects"
+                    value={stats.delivered_submissions ?? 0}
+                    sublabel="Completed and delivered"
+                    icon={CheckCircle2}
                     loading={loadingList}
+                    tone="green"
                     index={2}
-                  />
-                  <StatCard
-                    label="AI Summaries Available"
-                    value={stats.ai_summaries_available}
-                    sublabel={`${stats.ai_summaries_available} of ${stats.total_submissions} summarized`}
-                    icon={Sparkles}
-                    loading={loadingList}
-                    accent
-                    index={3}
                   />
                 </div>
               </section>
@@ -639,7 +768,8 @@ export default function Admin() {
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-3 self-start sm:self-center">
+                          <div className="flex items-center gap-2.5 self-start sm:self-center">
+                            <DeliveryStatusBadge status={getDeliveryStatus(item)} />
                             {hasAi ? (
                               <span className="inline-flex items-center gap-1 rounded-md border border-[#CFE3DC] bg-[#EDF5F2] px-2 py-0.5 text-[11px] font-medium text-[#2F6F5E]">
                                 <Sparkles className="h-3 w-3" aria-hidden="true" />
@@ -665,6 +795,13 @@ export default function Admin() {
           )}
         </main>
       </div>
+
+      <DeliveryConfirmModal
+        target={deliveryConfirmTarget}
+        loading={updatingDelivery}
+        onConfirm={handleConfirmDeliveryChange}
+        onCancel={() => setDeliveryConfirmTarget(null)}
+      />
     </div>
   );
 }

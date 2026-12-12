@@ -1,4 +1,5 @@
 import { apiFetchJson, resolveApiAssetUrl } from '../config/api';
+import { getStoredAuthToken } from '../context/AuthContext';
 import { MOCK_QUESTIONS } from '../mock/questions';
 
 export function resolveBackendUrl(path) {
@@ -25,6 +26,23 @@ export async function generateSubmissionSummary(referenceId, { regenerate = fals
 
 export async function fetchAdminStatus() {
   return apiFetchJson('/api/admin/status');
+}
+
+export async function updateSubmissionDeliveryStatus(referenceId, status) {
+  const token = getStoredAuthToken();
+  return apiFetchJson(
+    `/api/admin/submissions/${encodeURIComponent(referenceId)}/delivery`,
+    {
+      method: 'PATCH',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: JSON.stringify({ status }),
+    }
+  );
+}
+
+export function getDeliveryStatus(submission) {
+  const raw = submission?.delivery?.status;
+  return raw === 'delivered' ? 'delivered' : 'pending';
 }
 
 const OPTION_LABEL_MAP = MOCK_QUESTIONS.reduce((acc, question) => {

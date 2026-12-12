@@ -1,5 +1,12 @@
 import { motion } from 'framer-motion';
 
+const TONE_ICON_STYLES = {
+  blue: 'bg-[#EEF2FF] text-[#3B5BDB]',
+  amber: 'border border-[#E8D5A7] bg-[#FEF9EC] text-[#9A6700]',
+  green: 'border border-[#CFE3DC] bg-[#EDF5F2] text-[#2F6F5E]',
+  neutral: 'border border-[#E6E8EC] bg-[#FAFAF8] text-[#555B64]',
+};
+
 export default function StatCard({
   label,
   value,
@@ -7,8 +14,12 @@ export default function StatCard({
   icon: Icon,
   loading = false,
   accent = false,
+  tone,
   index = 0,
 }) {
+  const resolvedTone = tone || (accent ? 'blue' : 'neutral');
+  const iconStyle = TONE_ICON_STYLES[resolvedTone] || TONE_ICON_STYLES.neutral;
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 10 }}
@@ -30,11 +41,7 @@ export default function StatCard({
 
         {Icon && (
           <span
-            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-              accent
-                ? 'bg-[#EEF2FF] text-[#3B5BDB]'
-                : 'border border-[#E6E8EC] bg-[#FAFAF8] text-[#555B64]'
-            }`}
+            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconStyle}`}
           >
             <Icon className="h-4 w-4" aria-hidden="true" />
           </span>

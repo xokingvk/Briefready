@@ -6,6 +6,8 @@ export default function SearchFilter({
   onSearchChange,
   categoryFilter,
   onCategoryChange,
+  deliveryFilter = 'all',
+  onDeliveryChange,
   styleFilter,
   onStyleChange,
   dateFilter,
@@ -23,6 +25,7 @@ export default function SearchFilter({
   const hasActiveFilters =
     Boolean(searchQuery.trim()) ||
     categoryFilter !== 'all' ||
+    deliveryFilter !== 'all' ||
     styleFilter !== 'all' ||
     dateFilter !== 'all';
 
@@ -57,6 +60,19 @@ export default function SearchFilter({
 
         {/* Filters & sorting */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {onDeliveryChange && (
+            <select
+              value={deliveryFilter}
+              onChange={(e) => onDeliveryChange(e.target.value)}
+              aria-label="Filter by delivery status"
+              className="cursor-pointer rounded-lg border border-[#D9DCE2] bg-white px-3 py-2 text-xs font-medium text-[#1C1E21] focus:border-[#3B5BDB] focus:outline-none sm:text-sm"
+            >
+              <option value="all">All Statuses</option>
+              <option value="pending">Pending</option>
+              <option value="delivered">Delivered</option>
+            </select>
+          )}
+
           <select
             value={categoryFilter}
             onChange={(e) => onCategoryChange(e.target.value)}
@@ -105,6 +121,8 @@ export default function SearchFilter({
           >
             <option value="newest">Newest first</option>
             <option value="oldest">Oldest first</option>
+            <option value="delivery_pending">Pending first</option>
+            <option value="delivery_delivered">Delivered first</option>
             <option value="project_name">Project name</option>
           </select>
 

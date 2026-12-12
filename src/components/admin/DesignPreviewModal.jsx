@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertCircle, Check, Code2, Image as ImageIcon, Maximize2, X } from 'lucide-react';
+import { AlertCircle, Check, Maximize2, X } from 'lucide-react';
 import { resolveBackendUrl } from '../../services/adminApi';
 
 export function ScaledHtmlPreview({ src, title }) {
@@ -112,13 +112,11 @@ export function DesignThumbnail({
 }
 
 export default function DesignPreviewModal({ item, onClose }) {
-  const [viewMode, setViewMode] = useState('html');
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
     if (!item) return;
     setImgError(false);
-    setViewMode(item.previewUrl ? 'html' : 'image');
 
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -131,7 +129,6 @@ export default function DesignPreviewModal({ item, onClose }) {
 
   const resolvedPreviewUrl = item?.previewUrl ? resolveBackendUrl(item.previewUrl) : '';
   const resolvedImageUrl = item?.imageUrl ? resolveBackendUrl(item.imageUrl) : '';
-  const hasBoth = Boolean(resolvedPreviewUrl) && Boolean(resolvedImageUrl);
 
   return (
     <AnimatePresence>
@@ -185,35 +182,6 @@ export default function DesignPreviewModal({ item, onClose }) {
               </div>
 
               <div className="flex items-center gap-2">
-                {hasBoth && (
-                  <div className="inline-flex rounded-lg border border-[#D9DCE2] bg-[#FAFAF8] p-0.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('html')}
-                      className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
-                        viewMode === 'html'
-                          ? 'bg-white text-[#3B5BDB] shadow-xs'
-                          : 'text-[#555B64] hover:text-[#1C1E21]'
-                      }`}
-                    >
-                      <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      Live Design
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('image')}
-                      className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
-                        viewMode === 'image'
-                          ? 'bg-white text-[#3B5BDB] shadow-xs'
-                          : 'text-[#555B64] hover:text-[#1C1E21]'
-                      }`}
-                    >
-                      <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                      Saved Image
-                    </button>
-                  </div>
-                )}
-
                 <button
                   type="button"
                   onClick={onClose}
@@ -227,7 +195,7 @@ export default function DesignPreviewModal({ item, onClose }) {
 
             {/* Body */}
             <div className="flex-1 overflow-auto bg-[#FAFAF8] p-4 sm:p-6">
-              {viewMode === 'html' && resolvedPreviewUrl ? (
+              {resolvedPreviewUrl ? (
                 <iframe
                   title={`${item.title} full design preview`}
                   src={resolvedPreviewUrl}

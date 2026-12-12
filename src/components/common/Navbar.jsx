@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { LogOut, Menu, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useProject } from '../../context/ProjectContext';
 import Logo from './Logo';
 
 const NAV_LINKS = [
@@ -15,6 +16,7 @@ export default function Navbar({ onGetStarted }) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { logout } = useAuth();
+  const { resetProjectWorkflow } = useProject();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -45,6 +47,7 @@ export default function Navbar({ onGetStarted }) {
 
   const handleLogout = () => {
     setMobileMenuOpen(false);
+    resetProjectWorkflow();
     logout();
     navigate('/login', { replace: true });
   };

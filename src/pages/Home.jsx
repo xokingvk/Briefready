@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import Navbar from '../components/common/Navbar';
 import Footer from '../components/common/Footer';
+import { useProject } from '../context/ProjectContext';
 
 const HOW_IT_WORKS_STEPS = [
   {
@@ -93,6 +94,7 @@ export default function Home() {
   const [error, setError] = useState('');
   const textareaRef = useRef(null);
   const navigate = useNavigate();
+  const { resetProjectWorkflow } = useProject();
 
   const focusIdeaInput = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -112,7 +114,9 @@ export default function Home() {
     }
 
     setError('');
-    navigate('/questions', { state: { projectIdea: trimmed } });
+    resetProjectWorkflow();
+    setIdea('');
+    navigate('/questions', { state: { projectIdea: trimmed, isNewProject: true } });
   };
 
   const handleIdeaChange = (e) => {
@@ -163,8 +167,8 @@ export default function Home() {
           >
             <div
               className={`rounded-xl border bg-white p-3 shadow-[0_2px_10px_rgba(16,24,40,0.04)] transition-colors sm:p-4 ${error
-                  ? 'border-[#C92A2A]/60 focus-within:border-[#C92A2A]'
-                  : 'border-[#E2E4E9] focus-within:border-[#3B5BDB]'
+                ? 'border-[#C92A2A]/60 focus-within:border-[#C92A2A]'
+                : 'border-[#E2E4E9] focus-within:border-[#3B5BDB]'
                 }`}
             >
               <label htmlFor="project-idea" className="sr-only">

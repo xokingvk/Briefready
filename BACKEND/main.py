@@ -10,6 +10,9 @@ load_dotenv()
 import re
 import time
 import json
+import hmac
+import base64
+import hashlib
 import random
 import threading
 import traceback
@@ -18,7 +21,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from google import genai
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -43,6 +46,7 @@ try:
         list_all_submissions,
         resolve_submission_image_path,
         save_submission_to_disk,
+        update_submission_delivery_status,
     )
 except ImportError:
     from admin_service import (
@@ -55,6 +59,7 @@ except ImportError:
         list_all_submissions,
         resolve_submission_image_path,
         save_submission_to_disk,
+        update_submission_delivery_status,
     )
 
 import re
@@ -528,15 +533,118 @@ print("Final submission + persistent file storage endpoint is ready.")
 
 
 # ==============================================================================
-# Admin Panel API Endpoints
-# NOTE: Demo-only unauthenticated admin routes for hackathon showcase.
-# Add proper authentication & authorization (e.g., Firebase Auth / JWT + admin
-# role checks) before deploying to a public production environment.
+# Demo Role-Based Auth & Admin Endpoint Authorization
+# NOTE: Demo credentials are temporary hackathon scaffolding. Before public
+# deployment with real user data, replace with database-backed users and hashed
+# passwords (e.g. bcrypt/argon2).
 # ==============================================================================
+
+_TOKEN_SECRET_MATERIAL = (
+    os.getenv("AUTH_SECRET")
+    or f"briefready-demo-auth::{os.getenv('GROQ_API_KEY', '')}::{os.getenv('GEMINI_API_KEY', '')}"
+)
+_AUTH_SIGNING_KEY = hashlib.sha256(_TOKEN_SECRET_MATERIAL.encode("utf-8")).digest()
+
+_DEMO_USERS = {
+    "admin": {
+        "username": "admin",
+        "password": os.getenv("DEMO_ADMIN_PASSWORD", "123"),
+        "role": "admin",
+        "display_name": "Admin",
+    },
+    "user": {
+        "username": "user",
+        "password": os.getenv("DEMO_USER_PASSWORD", "123"),
+        "role": "user",
+        "display_name": "User",
+    },
+}
+
+
+def _create_auth_token(username: str, role: str, ttl_seconds: int = 86400 * 7) -> str:
+    payload = {
+        "sub": username,
+        "role": role,
+        "exp": int(time.time()) + ttl_seconds,
+    }
+    payload_b64 = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    sig = hmac.new(_AUTH_SIGNING_KEY, payload_b64.encode("ascii"), hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+    return f"{payload_b64}.{sig_b64}"
+
+
+def _verify_auth_token(token: str) -> dict[str, Any]:
+    parts = (token or "").split(".")
+    if len(parts) != 2:
+        raise HTTPException(status_code=401, detail="Invalid authentication token.")
+
+    payload_b64, sig_b64 = parts
+    expected_sig = hmac.new(
+        _AUTH_SIGNING_KEY, payload_b64.encode("ascii"), hashlib.sha256
+    ).digest()
+    expected_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+
+    if not hmac.compare_digest(sig_b64, expected_b64):
+        raise HTTPException(status_code=401, detail="Invalid authentication signature.")
+
+    padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=401, detail="Malformed authentication token.")
+
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Session token has expired. Please log in again.")
+
+    return payload
+
+
+def require_admin(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Admin authentication is required for this operation.",
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    payload = _verify_auth_token(token)
+    if payload.get("role") != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: admin privileges are required.",
+        )
+    return payload
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/auth/login")
+def auth_login(request: LoginRequest):
+    normalized = request.username.strip().lower()
+    account = _DEMO_USERS.get(normalized)
+    if not account or not hmac.compare_digest(account["password"], request.password):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+
+    token = _create_auth_token(account["username"], account["role"])
+    return {
+        "success": True,
+        "username": account["username"],
+        "role": account["role"],
+        "display_name": account["display_name"],
+        "token": token,
+    }
 
 
 class SummaryGenerateRequest(BaseModel):
     regenerate: bool = False
+
+
+class DeliveryUpdateRequest(BaseModel):
+    status: str = Field(min_length=1, max_length=32)
 
 
 @app.get("/api/admin/status")
@@ -639,6 +747,16 @@ def admin_generate_submission_summary(
         groq_model=GROQ_MODEL,
         regenerate=regenerate,
     )
+
+
+@app.patch("/api/admin/submissions/{reference_id}/delivery")
+def admin_update_submission_delivery(
+    reference_id: str,
+    body: DeliveryUpdateRequest,
+    _admin: dict[str, Any] = Depends(require_admin),
+):
+    """Admin-only endpoint to update a submission's delivery status (pending/delivered)."""
+    return update_submission_delivery_status(reference_id, body.status)
 
 
 @app.get("/api/admin/submissions/{reference_id}/images/{filename}")

@@ -3,12 +3,15 @@ import { motion } from 'framer-motion';
 import {
   ArrowLeft,
   Check,
+  CheckCircle2,
+  Clock,
   FileText,
   Image as ImageIcon,
   Layers,
   ListChecks,
   Maximize2,
   Palette,
+  RotateCcw,
   User,
 } from 'lucide-react';
 import {
@@ -16,9 +19,11 @@ import {
   formatFeatureLabel,
   formatSubmissionDate,
   formatVisualStyleLabel,
+  getDeliveryStatus,
   valueOrNotProvided,
 } from '../../services/adminApi';
 import AISummary from './AISummary';
+import { DeliveryStatusBadge } from './DeliveryBadge';
 import DesignPreviewModal, { DesignThumbnail } from './DesignPreviewModal';
 import ImageGallery from './ImageGallery';
 
@@ -73,12 +78,17 @@ function ColorSwatchField({ label, hex, paletteName }) {
 export default function SubmissionDetails({
   submission,
   groqConfigured = true,
+  deliverySuccessMessage = '',
   onBack,
   onSummaryUpdated,
+  onRequestDeliveryChange,
 }) {
   const user = submission.user || {};
   const project = submission.project || {};
   const colors = project.color_scheme || {};
+  const deliveryStatus = getDeliveryStatus(submission);
+  const isDelivered = deliveryStatus === 'delivered';
+  const deliveredAt = submission.delivery?.delivered_at;
   const features = Array.isArray(project.selected_features)
     ? project.selected_features
     : [];
@@ -127,10 +137,96 @@ export default function SubmissionDetails({
           </div>
         </div>
 
-        <span className="inline-flex w-fit items-center rounded-md bg-[#EEF2FF] px-2.5 py-1 text-xs font-medium text-[#3B5BDB]">
-          {formatCategoryLabel(project.website_category)}
-        </span>
+        <div className="flex items-center gap-2">
+          <DeliveryStatusBadge status={deliveryStatus} size="md" />
+          <span className="inline-flex w-fit items-center rounded-md bg-[#EEF2FF] px-2.5 py-1 text-xs font-medium text-[#3B5BDB]">
+            {formatCategoryLabel(project.website_category)}
+          </span>
+        </div>
       </div>
+
+      {/* Project Delivery Management */}
+      <section className="rounded-xl border border-[#E6E8EC] bg-white p-6 shadow-[0_1px_3px_rgba(16,24,40,0.03)]">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span
+              className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                isDelivered
+                  ? 'bg-[#EDF5F2] text-[#2F6F5E]'
+                  : 'bg-[#FEF9EC] text-[#9A6700]'
+              }`}
+            >
+              {isDelivered ? (
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Clock className="h-4 w-4" aria-hidden="true" />
+              )}
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h3 className="text-base font-semibold text-[#1C1E21]">
+                  Project Delivery Management
+                </h3>
+                <DeliveryStatusBadge status={deliveryStatus} />
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-xs text-[#555B64]">
+                <span>
+                  Submitted:{' '}
+                  <strong className="font-medium text-[#1C1E21]">
+                    {formatSubmissionDate(submission.submitted_at, { includeTime: true })}
+                  </strong>
+                </span>
+                <span>
+                  {isDelivered && deliveredAt ? (
+                    <>
+                      Delivered:{' '}
+                      <strong className="font-medium text-[#2F6F5E]">
+                        {formatSubmissionDate(deliveredAt, { includeTime: true })}
+                      </strong>
+                    </>
+                  ) : (
+                    'Not delivered yet'
+                  )}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {onRequestDeliveryChange && (
+            <div className="flex items-center gap-2">
+              {isDelivered ? (
+                <button
+                  type="button"
+                  onClick={() => onRequestDeliveryChange(submission, 'pending')}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D9DCE2] bg-white px-4 py-2 text-xs font-medium text-[#1C1E21] transition-colors hover:border-[#C5CAD3] hover:bg-[#FAFAF8]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-[#555B64]" aria-hidden="true" />
+                  Revert to Pending
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onRequestDeliveryChange(submission, 'delivered')}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#2F6F5E] px-4 py-2 text-xs font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors hover:bg-[#25594B]"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Mark as Delivered
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {deliverySuccessMessage && (
+          <div
+            role="status"
+            className="mt-4 flex items-center gap-2 rounded-lg border border-[#CFE3DC] bg-[#EDF5F2] px-3.5 py-2 text-xs font-medium text-[#2F6F5E]"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{deliverySuccessMessage}</span>
+          </div>
+        )}
+      </section>
 
       {/* Groq AI Summary Section */}
       <AISummary

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { AlertCircle, ArrowRight, Eye, EyeOff, Lock, User } from 'lucide-react';
+import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2, Lock, User } from 'lucide-react';
 import Logo from '../components/common/Logo';
 import { getHomeRouteForRole, useAuth } from '../context/AuthContext';
 
@@ -12,6 +12,7 @@ export default function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const usernameRef = useRef(null);
 
@@ -23,7 +24,7 @@ export default function Login() {
     return <Navigate to={getHomeRouteForRole(role)} replace />;
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
 
     if (!username.trim()) {
@@ -37,14 +38,19 @@ export default function Login() {
       return;
     }
 
-    const result = login(username, password);
-    if (!result.ok) {
-      setError(result.error || 'Invalid username or password.');
-      return;
-    }
-
+    setSubmitting(true);
     setError('');
-    navigate(result.redirectTo, { replace: true });
+    try {
+      const result = await login(username, password);
+      if (!result.ok) {
+        setError(result.error || 'Invalid username or password.');
+        return;
+      }
+
+      navigate(result.redirectTo, { replace: true });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -154,13 +160,23 @@ export default function Login() {
 
               <motion.button
                 type="submit"
+                disabled={submitting}
                 whileHover={{ y: -1 }}
                 whileTap={{ scale: 0.98 }}
                 transition={{ duration: 0.15 }}
-                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#3B5BDB] px-5 py-2.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors hover:bg-[#324EC2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] focus-visible:ring-offset-2"
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#3B5BDB] px-5 py-2.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors hover:bg-[#324EC2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B5BDB] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Login
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    Signing in...
+                  </>
+                ) : (
+                  <>
+                    Login
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </>
+                )}
               </motion.button>
             </form>
 
