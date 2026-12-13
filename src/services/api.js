@@ -284,7 +284,7 @@ export async function selectTemplate({
 
 /**
  * Submits the final project brief to the FastAPI backend (/api/projects/submit)
- * for persistent file-based storage inside submission-logs/.
+ * for persistent storage in Firebase Firestore.
  */
 export async function submitFinalProject({
   sessionId,
@@ -385,7 +385,7 @@ export async function submitFinalProject({
     selectedTemplate: templatesList[0],
     selectedTemplates: templatesList,
     contactInfo,
-    storage_type: backendResult.storage_type || 'filesystem',
+    storage_type: backendResult.storage_type || 'firestore',
     saved_template_count: backendResult.saved_template_count || 0,
     saved_image_count: backendResult.saved_image_count || 0,
     files: backendResult.files || [],

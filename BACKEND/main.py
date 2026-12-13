@@ -23,7 +23,7 @@ from typing import Any
 from google import genai
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -44,8 +44,9 @@ try:
         get_storage_status,
         get_submission_by_reference_id,
         list_all_submissions,
+        render_fallback_submission_svg,
         resolve_submission_image_path,
-        save_submission_to_disk,
+        save_submission,
         update_submission_delivery_status,
     )
 except ImportError:
@@ -57,8 +58,9 @@ except ImportError:
         get_storage_status,
         get_submission_by_reference_id,
         list_all_submissions,
+        render_fallback_submission_svg,
         resolve_submission_image_path,
-        save_submission_to_disk,
+        save_submission,
         update_submission_delivery_status,
     )
 
@@ -249,12 +251,12 @@ def generate_templates(project_brief, max_workers=2):
 
 print("BriefReady dynamic HTML generation engine is ready!")
 
-# File-based submission storage startup check
+# Firebase Firestore storage startup check (singleton initialization)
 startup_storage_status = get_storage_status()
 if startup_storage_status.get("warning"):
-    print(f"[BriefReady] Info: {startup_storage_status['warning']}")
+    print(f"[BriefReady] Warning: {startup_storage_status['warning']}")
 else:
-    print(f"File-based submission storage ready in '{startup_storage_status['storage_dir']}'.")
+    print(f"Firebase Firestore storage ready (collection: '{startup_storage_status.get('collection', 'submissions')}').")
 
 
 app = FastAPI(title="BriefReady API", version="2.1.0")
@@ -365,7 +367,9 @@ def health():
         "service": "briefready-api",
         "gemini_configured": bool(GEMINI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
-        "storage_ready": storage_status["ready"],
+        "firestore_configured": bool(storage_status.get("configured")),
+        "storage_backend": "firestore",
+        "storage_ready": bool(storage_status.get("ready")),
     }
 
 
@@ -496,7 +500,7 @@ def submit_project_api(request: FinalSubmissionRequest):
     templates = cached_templates or request.generated_templates or []
 
     try:
-        saved = save_submission_to_disk(
+        saved = save_submission(
             payload_data=request.model_dump(),
             generated_templates=templates,
         )
@@ -509,11 +513,12 @@ def submit_project_api(request: FinalSubmissionRequest):
             "reference_id": saved["reference_id"],
             "session_id": request.session_id,
             "status": "submitted",
-            "storage_type": "filesystem",
+            "storage_type": saved.get("storage_type", "firestore"),
+            "duplicate_prevented": bool(saved.get("duplicate_prevented", False)),
             "saved_template_count": saved["saved_template_count"],
             "saved_image_count": saved["saved_image_count"],
             "files": saved["files"],
-            "message": "Project submission and generated design files were saved successfully.",
+            "message": "Project submission was saved to Firestore successfully.",
         }
 
     except HTTPException:
@@ -529,7 +534,7 @@ def submit_project_api(request: FinalSubmissionRequest):
         )
 
 
-print("Final submission + persistent file storage endpoint is ready.")
+print("Final submission + Firebase Firestore storage endpoint is ready.")
 
 
 # ==============================================================================
@@ -649,10 +654,13 @@ class DeliveryUpdateRequest(BaseModel):
 
 @app.get("/api/admin/status")
 def admin_status():
-    """Return integration & storage availability without exposing any API secrets."""
-    submissions = list_all_submissions()
-    stats = compute_dashboard_stats(submissions)
+    """Return integration & Firestore storage availability without exposing any API secrets."""
     storage_status = get_storage_status()
+    try:
+        submissions = list_all_submissions() if storage_status.get("ready") else []
+    except HTTPException:
+        submissions = []
+    stats = compute_dashboard_stats(submissions)
 
     return {
         "demo_mode": True,
@@ -663,15 +671,18 @@ def admin_status():
         ),
         "backend_status": "healthy",
         "storage": {
-            "type": "filesystem",
+            "type": storage_status.get("type", "firestore"),
             "storage_dir": storage_status["storage_dir"],
+            "collection": storage_status.get("collection", "submissions"),
+            "project_id": storage_status.get("project_id"),
             "ready": storage_status["ready"],
             "ephemeral": storage_status["ephemeral"],
             "warning": storage_status["warning"],
-            "message": (
-                f"File-based storage active in {storage_status['storage_dir']}/."
+            "message": storage_status.get("message")
+            or (
+                f"Firebase Firestore connected (collection: '{storage_status.get('collection', 'submissions')}')."
                 if storage_status["ready"]
-                else (storage_status["warning"] or "Storage directory unavailable.")
+                else (storage_status["warning"] or "Firebase Firestore unavailable.")
             ),
             "total_submission_count": stats["total_submissions"],
         },
@@ -713,7 +724,7 @@ def admin_status():
 
 @app.get("/api/admin/submissions")
 def admin_list_submissions():
-    """List all submissions from file-based storage with live stats."""
+    """List all submissions from Firebase Firestore with live stats."""
     submissions = list_all_submissions()
     stats = compute_dashboard_stats(submissions)
     return {
@@ -761,18 +772,26 @@ def admin_update_submission_delivery(
 
 @app.get("/api/admin/submissions/{reference_id}/images/{filename}")
 def admin_get_submission_image(reference_id: str, filename: str):
-    """Safely serve a generated design image from the submission's images/ directory."""
-    image_path = resolve_submission_image_path(reference_id, filename)
-    media_types = {
-        ".svg": "image/svg+xml",
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-        ".gif": "image/gif",
-    }
-    media_type = media_types.get(image_path.suffix.lower(), "application/octet-stream")
-    return FileResponse(path=image_path, media_type=media_type)
+    """Serve design images safely, falling back to Firestore metadata SVG cards if local files rotated."""
+    try:
+        image_path = resolve_submission_image_path(reference_id, filename)
+        media_types = {
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }
+        media_type = media_types.get(image_path.suffix.lower(), "application/octet-stream")
+        return FileResponse(path=image_path, media_type=media_type)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        fallback_svg = render_fallback_submission_svg(reference_id, filename)
+        if fallback_svg:
+            return Response(content=fallback_svg, media_type="image/svg+xml")
+        raise
 
 
 @app.get("/api/admin/submissions/{reference_id}/templates/{template_id}/preview")

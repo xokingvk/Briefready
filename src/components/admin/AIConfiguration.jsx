@@ -171,13 +171,21 @@ export default function AIConfiguration({ status, loading, error }) {
                   Submission Storage
                 </h2>
                 <p className="text-xs text-[#6E747E]">
-                  File-based submission logs
+                  {storage.type === 'firestore'
+                    ? 'Firebase Firestore database'
+                    : 'File-based submission logs'}
                 </p>
               </div>
             </div>
             <StatusBadge
               ok={Boolean(storage.ready)}
-              okText={storage.ephemeral ? 'Active (Ephemeral)' : 'Active'}
+              okText={
+                storage.type === 'firestore'
+                  ? 'Connected'
+                  : storage.ephemeral
+                    ? 'Active (Ephemeral)'
+                    : 'Active'
+              }
               failText="Unavailable"
             />
           </div>
@@ -185,11 +193,21 @@ export default function AIConfiguration({ status, loading, error }) {
           <div className="mt-4 space-y-2 rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-3.5 text-xs text-[#555B64]">
             <p>{storage.warning || storage.message || 'Checking storage...'}</p>
             <div className="flex items-center justify-between gap-3 border-t border-[#E6E8EC] pt-2">
-              <span className="shrink-0 text-[#6E747E]">Storage Directory</span>
+              <span className="shrink-0 text-[#6E747E]">
+                {storage.type === 'firestore' ? 'Firestore Collection' : 'Storage Directory'}
+              </span>
               <code className="truncate font-mono font-medium text-[#1C1E21]">
-                {storage.storage_dir || 'submission-logs'}
+                {storage.collection || storage.storage_dir || 'submissions'}
               </code>
             </div>
+            {storage.project_id && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="shrink-0 text-[#6E747E]">Firebase Project</span>
+                <code className="truncate font-mono font-medium text-[#1C1E21]">
+                  {storage.project_id}
+                </code>
+              </div>
+            )}
           </div>
         </section>
       </div>
@@ -206,10 +224,11 @@ export default function AIConfiguration({ status, loading, error }) {
             </h3>
             <p className="text-xs leading-relaxed text-[#555B64]">
               All API keys (<code className="font-mono">GROQ_API_KEY</code> and{' '}
-              <code className="font-mono">GEMINI_API_KEY</code>) are managed exclusively
-              on the Python FastAPI backend via environment variables and are never exposed to the
-              React frontend. Submissions are saved directly in{' '}
-              <code className="font-mono">submission-logs/</code> on the backend filesystem.
+              <code className="font-mono">GEMINI_API_KEY</code>) and Firebase service account
+              credentials (<code className="font-mono">FIREBASE_SERVICE_ACCOUNT_JSON</code>) are
+              managed exclusively on the Python FastAPI backend via environment variables and are
+              never exposed to the React frontend. Submissions and delivery states are persisted in
+              Firebase Firestore (<code className="font-mono">submissions</code> collection).
             </p>
             <p className="text-xs leading-relaxed text-[#555B64]">
               This workspace uses temporary demo login credentials for hackathon demonstration.

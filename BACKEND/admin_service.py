@@ -1,4 +1,4 @@
-"""File-based submission storage, markdown/JSON parsing, and Groq AI summary service."""
+"""Firebase Firestore submission storage, metadata helpers, and Groq AI summary service."""
 from __future__ import annotations
 
 import html as html_lib
@@ -13,7 +13,21 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from google.api_core.exceptions import AlreadyExists
 from groq import Groq
+
+try:
+    from .firebase_service import (
+        FIRESTORE_COLLECTION,
+        get_firestore_client,
+        get_firestore_status,
+    )
+except ImportError:
+    from firebase_service import (
+        FIRESTORE_COLLECTION,
+        get_firestore_client,
+        get_firestore_status,
+    )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_IMAGES_DIR = PROJECT_ROOT / "public" / "images"
@@ -29,36 +43,24 @@ ALLOWED_IMAGE_EXTENSIONS = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 
 def get_storage_status() -> dict[str, Any]:
-    """Ensure the relative submission-logs directory exists and is writable."""
-    storage_path = SUBMISSION_STORAGE_DIR
-    try:
-        storage_path.mkdir(parents=True, exist_ok=True)
-        probe_file = storage_path / ".briefready_write_probe"
-        probe_file.write_text("ok", encoding="utf-8")
-        probe_file.unlink(missing_ok=True)
-        return {
-            "storage_dir": "submission-logs",
-            "is_render": IS_RENDER_ENV,
-            "ready": True,
-            "ephemeral": IS_RENDER_ENV,
-            "warning": (
-                "Render Free uses ephemeral filesystem storage; submissions may be cleared after restarts or redeployments."
-                if IS_RENDER_ENV
-                else None
-            ),
-        }
-    except Exception as exc:
-        return {
-            "storage_dir": "submission-logs",
-            "is_render": IS_RENDER_ENV,
-            "ready": False,
-            "ephemeral": IS_RENDER_ENV,
-            "warning": f"Storage directory 'submission-logs' is not writable ({type(exc).__name__}).",
-        }
+    """Return Firebase Firestore storage readiness without exposing credentials."""
+    fs_status = get_firestore_status()
+    return {
+        "type": "firestore",
+        "storage_dir": f"firestore/{fs_status['collection']}",
+        "collection": fs_status["collection"],
+        "project_id": fs_status.get("project_id"),
+        "configured": fs_status["configured"],
+        "is_render": IS_RENDER_ENV,
+        "ready": fs_status["ready"],
+        "ephemeral": False,
+        "warning": None if fs_status["ready"] else fs_status.get("error"),
+        "message": fs_status.get("message"),
+    }
 
 
 def ensure_writable_storage_dir() -> Path:
-    """Create submission-logs if missing and return its path."""
+    """Create local submission-logs cache directory if missing and return its path."""
     SUBMISSION_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
     return SUBMISSION_STORAGE_DIR
 
@@ -271,48 +273,53 @@ def _update_submissions_index(storage_dir: Path, payload: dict[str, Any]) -> Non
         index_path.write_text(f"{existing.rstrip()}\n{row}\n", encoding="utf-8")
 
 
-def save_submission_to_disk(
-    payload_data: dict[str, Any],
-    generated_templates: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Persist a complete submission into SUBMISSION_STORAGE_DIR/<reference_id>/."""
-    storage_dir = ensure_writable_storage_dir()
+def _find_existing_submission_by_session(db: Any, session_id: str) -> dict[str, Any] | None:
+    """Prevent accidental duplicate submissions when the same session_id retries."""
+    cleaned = _safe_str(session_id)
+    if not cleaned:
+        return None
+    try:
+        query = db.collection(FIRESTORE_COLLECTION).where("session_id", "==", cleaned).limit(1)
+        for snap in query.stream():
+            data = snap.to_dict() or {}
+            if isinstance(data, dict) and data.get("reference_id"):
+                return data
+    except Exception:
+        return None
+    return None
 
-    with STORAGE_WRITE_LOCK:
-        reference_id = _generate_unique_reference_id(
-            storage_dir,
-            preferred_ref=payload_data.get("reference_id"),
-        )
 
+def _save_local_preview_artifacts(
+    *,
+    reference_id: str,
+    record: dict[str, Any],
+    generated_templates: list[dict[str, Any]],
+) -> list[str]:
+    """Best-effort local cache of HTML/SVG design previews for the active instance."""
+    saved_files: list[str] = []
+    try:
+        storage_dir = ensure_writable_storage_dir()
         target_dir = (storage_dir / reference_id).resolve()
         if target_dir.parent != storage_dir.resolve():
-            raise HTTPException(status_code=400, detail="Invalid submission target directory.")
+            return saved_files
 
         images_dir = target_dir / "images"
         templates_dir = target_dir / "templates"
-        images_dir.mkdir(parents=True, exist_ok=False)
+        images_dir.mkdir(parents=True, exist_ok=True)
 
-        user_data = payload_data.get("user") or {}
-        project_data = payload_data.get("project") or {}
+        project_data = record.get("project") or {}
         colors_data = project_data.get("color_scheme") or {}
-        selected_templates = list(payload_data.get("selected_templates") or [])
-        all_generated = list(generated_templates or [])
 
-        saved_images: list[str] = []
-        saved_html_templates: list[dict[str, Any]] = []
-
-        # Index generated HTML templates by ID so selected templates can reference them cleanly.
-        generated_by_id: dict[str, dict[str, Any]] = {}
-        for idx, gen in enumerate(all_generated, start=1):
+        for idx, gen in enumerate(generated_templates, start=1):
             if not isinstance(gen, dict):
                 continue
             gen_id = validate_template_id(str(gen.get("id") or idx))
-            generated_by_id[gen_id] = gen
             html_content = gen.get("html")
             if isinstance(html_content, str) and "<html" in html_content.lower():
                 templates_dir.mkdir(parents=True, exist_ok=True)
                 html_filename = f"template-{gen_id}.html"
                 (templates_dir / html_filename).write_text(html_content, encoding="utf-8")
+                saved_files.append(f"templates/{html_filename}")
 
                 svg_filename = f"template-{gen_id}.svg"
                 svg_content = _build_template_preview_svg(
@@ -324,153 +331,360 @@ def save_submission_to_disk(
                     secondary_color=_safe_str(colors_data.get("secondary")),
                 )
                 (images_dir / svg_filename).write_text(svg_content, encoding="utf-8")
-                if svg_filename not in saved_images:
-                    saved_images.append(svg_filename)
+                saved_files.append(f"images/{svg_filename}")
 
-                saved_html_templates.append(
-                    {
-                        "id": gen_id,
-                        "name": _safe_str(gen.get("name")) or f"Template {gen_id}",
-                        "style": _safe_str(gen.get("style")),
-                        "description": _safe_str(gen.get("description")),
-                        "html_file": f"templates/{html_filename}",
-                        "image_file": svg_filename,
-                        "local_image_path": f"./images/{svg_filename}",
-                    }
-                )
+        for tpl in record.get("selected_templates") or []:
+            if not isinstance(tpl, dict):
+                continue
+            image_file = _safe_str(tpl.get("image_file"))
+            if not image_file:
+                continue
+            try:
+                safe_img = validate_image_filename(image_file)
+            except HTTPException:
+                continue
+            dest = images_dir / safe_img
+            if dest.is_file():
+                continue
 
-        # Normalize selected templates and ensure each selected template also has an image in images/.
-        normalized_selected: list[dict[str, Any]] = []
-        for idx, tpl in enumerate(selected_templates, start=1):
-            tpl_dict = dict(tpl) if isinstance(tpl, dict) else {}
-            tpl_id = str(tpl_dict.get("id") or idx)
-            safe_tpl_id = re.sub(r"[^A-Za-z0-9_-]", "_", tpl_id) or str(idx)
+            copied = False
+            candidate_src = (PUBLIC_IMAGES_DIR / safe_img).resolve()
+            if (
+                PUBLIC_IMAGES_DIR.is_dir()
+                and candidate_src.parent == PUBLIC_IMAGES_DIR.resolve()
+                and candidate_src.is_file()
+            ):
+                shutil.copy2(candidate_src, dest)
+                copied = True
 
-            image_file = _safe_str(tpl_dict.get("image_file"))
-            source_path = _safe_str(tpl_dict.get("source_image_path"))
-
-            # 1) Copy static image from public/images if referenced and present.
-            if not image_file and source_path:
-                image_file = Path(source_path).name
-
-            if image_file:
-                try:
-                    image_file = validate_image_filename(image_file)
-                except HTTPException:
-                    image_file = ""
-
-            if image_file and not (images_dir / image_file).is_file():
-                candidate_src = (PUBLIC_IMAGES_DIR / image_file).resolve()
-                if (
-                    PUBLIC_IMAGES_DIR.is_dir()
-                    and candidate_src.parent == PUBLIC_IMAGES_DIR.resolve()
-                    and candidate_src.is_file()
-                ):
-                    shutil.copy2(candidate_src, images_dir / image_file)
-                    if image_file not in saved_images:
-                        saved_images.append(image_file)
-
-            # 2) If generated template already created template-<id>.svg, link it.
-            gen_svg = f"template-{safe_tpl_id}.svg"
-            if (not image_file or not (images_dir / image_file).is_file()) and (images_dir / gen_svg).is_file():
-                image_file = gen_svg
-
-            # 3) Otherwise create a clean SVG preview card for the selected template in images/.
-            if not image_file or not (images_dir / image_file).is_file():
-                image_file = f"template-{safe_tpl_id}.svg"
+            if not copied and dest.suffix.lower() == ".svg":
                 svg_content = _build_template_preview_svg(
-                    template_name=_safe_str(tpl_dict.get("name")) or f"Template {safe_tpl_id}",
-                    template_style=_safe_str(tpl_dict.get("style")),
-                    template_description=_safe_str(
-                        tpl_dict.get("description")
-                        or generated_by_id.get(safe_tpl_id, {}).get("description")
-                    ),
+                    template_name=_safe_str(tpl.get("name")) or "Design Concept",
+                    template_style=_safe_str(tpl.get("style")),
+                    template_description=_safe_str(tpl.get("description")),
                     project_name=_safe_str(project_data.get("project_name")),
                     primary_color=_safe_str(colors_data.get("primary")),
                     secondary_color=_safe_str(colors_data.get("secondary")),
                 )
-                (images_dir / image_file).write_text(svg_content, encoding="utf-8")
-                if image_file not in saved_images:
-                    saved_images.append(image_file)
+                dest.write_text(svg_content, encoding="utf-8")
+            saved_files.append(f"images/{safe_img}")
+    except Exception as exc:
+        # Ephemeral local preview cache failures must not block confirmed Firestore persistence.
+        print(f"[BriefReady] Warning: failed to cache local preview files for {reference_id}: {type(exc).__name__}")
+    return saved_files
 
-            normalized_selected.append(
-                {
-                    "id": tpl_dict.get("id", safe_tpl_id),
-                    "name": _safe_str(tpl_dict.get("name")) or f"Template {safe_tpl_id}",
-                    "style": _safe_str(tpl_dict.get("style")),
-                    "image_file": image_file,
-                    "local_image_path": f"./images/{image_file}",
-                    "source_image_path": source_path,
-                }
-            )
 
-        record = {
-            "reference_id": reference_id,
-            "submitted_at": _safe_str(payload_data.get("submitted_at"))
-            or datetime.now(timezone.utc).isoformat(),
-            "session_id": _safe_str(payload_data.get("session_id")),
-            "status": "submitted",
-            "user": {
-                "full_name": _safe_str(user_data.get("full_name")),
-                "email": _safe_str(user_data.get("email")),
-                "notes": _safe_str(user_data.get("notes")),
+def _build_firestore_submission_document(
+    *,
+    reference_id: str,
+    payload_data: dict[str, Any],
+    generated_templates: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble a clean, metadata-only Firestore document in the submissions schema."""
+    user_data = payload_data.get("user") or {}
+    project_data = payload_data.get("project") or {}
+    colors_data = project_data.get("color_scheme") or {}
+    selected_templates = list(payload_data.get("selected_templates") or [])
+    all_generated = list(generated_templates or [])
+
+    submitted_at = _safe_str(payload_data.get("submitted_at")) or datetime.now(
+        timezone.utc
+    ).isoformat()
+    user_name = _safe_str(user_data.get("full_name"))
+    user_email = _safe_str(user_data.get("email"))
+    contact_notes = _safe_str(user_data.get("notes"))
+
+    project_name = _safe_str(project_data.get("project_name"))
+    project_category = _safe_str(project_data.get("website_category"))
+    original_idea = _safe_str(project_data.get("original_idea"))
+    target_audience = _safe_str(project_data.get("target_audience"))
+    project_goal = _safe_str(project_data.get("project_goal")) or None
+    visual_style = _safe_str(project_data.get("visual_style"))
+    color_name = _safe_str(colors_data.get("name"))
+    primary_color = _safe_str(colors_data.get("primary"))
+    secondary_color = _safe_str(colors_data.get("secondary"))
+    other_preferences = _safe_str(project_data.get("other_preferences")) or None
+    features_raw = project_data.get("selected_features")
+    selected_features = (
+        [str(f).strip() for f in features_raw if str(f).strip()]
+        if isinstance(features_raw, list)
+        else []
+    )
+
+    # Index generated template metadata only (never store large HTML blobs or raw images in Firestore).
+    generated_by_id: dict[str, dict[str, Any]] = {}
+    generated_meta: list[dict[str, Any]] = []
+    images_meta_by_file: dict[str, dict[str, Any]] = {}
+
+    for idx, gen in enumerate(all_generated, start=1):
+        if not isinstance(gen, dict):
+            continue
+        gen_id = validate_template_id(str(gen.get("id") or idx))
+        gen_name = _safe_str(gen.get("name")) or f"Template {gen_id}"
+        gen_style = _safe_str(gen.get("style"))
+        gen_desc = _safe_str(gen.get("description"))
+        svg_filename = f"template-{gen_id}.svg"
+        html_filename = f"template-{gen_id}.html"
+        has_html = isinstance(gen.get("html"), str) and "<html" in gen["html"].lower()
+
+        gen_entry = {
+            "id": gen_id,
+            "template_id": gen_id,
+            "name": gen_name,
+            "template_name": gen_name,
+            "style": gen_style,
+            "description": gen_desc,
+            "template_description": gen_desc,
+            "html_file": f"templates/{html_filename}" if has_html else "",
+            "template_filename": html_filename if has_html else svg_filename,
+            "image_file": svg_filename,
+            "local_image_path": f"./images/{svg_filename}",
+            "image_url": f"/api/admin/submissions/{reference_id}/images/{svg_filename}",
+            "preview_url": f"/api/admin/submissions/{reference_id}/templates/{gen_id}/preview"
+            if has_html
+            else "",
+            "is_selected": False,
+        }
+        generated_by_id[gen_id] = gen_entry
+        generated_meta.append(gen_entry)
+        images_meta_by_file[svg_filename] = {
+            "filename": svg_filename,
+            "template_id": gen_id,
+            "template_name": gen_name,
+            "template_filename": svg_filename,
+            "template_description": gen_desc,
+            "title": gen_name,
+            "style": gen_style,
+            "url": f"/api/admin/submissions/{reference_id}/images/{svg_filename}",
+            "image_url": f"/api/admin/submissions/{reference_id}/images/{svg_filename}",
+            "preview_url": gen_entry["preview_url"],
+            "is_selected": False,
+        }
+
+    normalized_selected: list[dict[str, Any]] = []
+    selected_id_set: set[str] = set()
+    selected_file_set: set[str] = set()
+
+    for idx, tpl in enumerate(selected_templates, start=1):
+        tpl_dict = dict(tpl) if isinstance(tpl, dict) else {}
+        tpl_id = str(tpl_dict.get("id") or idx)
+        safe_tpl_id = re.sub(r"[^A-Za-z0-9_-]", "_", tpl_id) or str(idx)
+        matched_gen = generated_by_id.get(safe_tpl_id)
+
+        source_path = _safe_str(tpl_dict.get("source_image_path"))
+        image_file = _safe_str(tpl_dict.get("image_file"))
+        if not image_file and source_path:
+            image_file = Path(source_path).name
+        if image_file:
+            try:
+                image_file = validate_image_filename(image_file)
+            except HTTPException:
+                image_file = ""
+        if not image_file:
+            image_file = f"template-{safe_tpl_id}.svg"
+
+        tpl_name = _safe_str(tpl_dict.get("name")) or (
+            matched_gen["name"] if matched_gen else f"Template {safe_tpl_id}"
+        )
+        tpl_style = _safe_str(tpl_dict.get("style")) or (
+            matched_gen["style"] if matched_gen else ""
+        )
+        tpl_desc = _safe_str(tpl_dict.get("description")) or (
+            matched_gen["description"] if matched_gen else ""
+        )
+        image_url = f"/api/admin/submissions/{reference_id}/images/{image_file}"
+        preview_url = matched_gen["preview_url"] if matched_gen else ""
+
+        selected_id_set.add(safe_tpl_id)
+        selected_file_set.add(image_file)
+
+        if image_file not in images_meta_by_file:
+            images_meta_by_file[image_file] = {
+                "filename": image_file,
+                "template_id": safe_tpl_id,
+                "template_name": tpl_name,
+                "template_filename": image_file,
+                "template_description": tpl_desc,
+                "title": tpl_name,
+                "style": tpl_style,
+                "url": image_url,
+                "image_url": image_url,
+                "preview_url": preview_url,
+                "is_selected": True,
+            }
+
+        normalized_selected.append(
+            {
+                "id": tpl_dict.get("id", safe_tpl_id),
+                "template_id": safe_tpl_id,
+                "name": tpl_name,
+                "template_name": tpl_name,
+                "style": tpl_style,
+                "description": tpl_desc,
+                "template_description": tpl_desc,
+                "image_file": image_file,
+                "template_filename": image_file,
+                "local_image_path": f"./images/{image_file}",
+                "source_image_path": source_path,
+                "image_url": image_url,
+                "preview_url": preview_url,
+                "is_selected": True,
+            }
+        )
+
+    for gen_entry in generated_meta:
+        gen_entry["is_selected"] = (
+            gen_entry["id"] in selected_id_set
+            or gen_entry["image_file"] in selected_file_set
+        )
+    for img_entry in images_meta_by_file.values():
+        img_entry["is_selected"] = (
+            img_entry["template_id"] in selected_id_set
+            or img_entry["filename"] in selected_file_set
+        )
+
+    ai_summary = _normalize_ai_summary(payload_data.get("ai_summary"))
+    delivery_record = {"status": "pending", "delivered_at": None}
+
+    return {
+        "reference_id": reference_id,
+        "submitted_at": submitted_at,
+        "session_id": _safe_str(payload_data.get("session_id")),
+        "status": "submitted",
+        "source": "firestore",
+        "user": {
+            "full_name": user_name,
+            "email": user_email,
+            "notes": contact_notes,
+        },
+        "user_name": user_name,
+        "user_email": user_email,
+        "contact_notes": contact_notes,
+        "project": {
+            "project_name": project_name,
+            "website_category": project_category,
+            "original_idea": original_idea,
+            "target_audience": target_audience,
+            "project_goal": project_goal,
+            "visual_style": visual_style,
+            "color_scheme": {
+                "name": color_name,
+                "primary": primary_color,
+                "secondary": secondary_color,
             },
-            "project": {
-                "project_name": _safe_str(project_data.get("project_name")),
-                "website_category": _safe_str(project_data.get("website_category")),
-                "original_idea": _safe_str(project_data.get("original_idea")),
-                "target_audience": _safe_str(project_data.get("target_audience")),
-                "project_goal": project_data.get("project_goal") or None,
-                "visual_style": _safe_str(project_data.get("visual_style")),
-                "color_scheme": {
-                    "name": _safe_str(colors_data.get("name")),
-                    "primary": _safe_str(colors_data.get("primary")),
-                    "secondary": _safe_str(colors_data.get("secondary")),
-                },
-                "other_preferences": project_data.get("other_preferences") or None,
-                "selected_features": list(project_data.get("selected_features") or []),
-            },
-            "questionnaire_answers": payload_data.get("answers")
+            "other_preferences": other_preferences,
+            "selected_features": selected_features,
+        },
+        "project_name": project_name,
+        "project_category": project_category,
+        "original_idea": original_idea,
+        "target_audience": target_audience,
+        "project_goals": project_goal,
+        "visual_style": visual_style,
+        "primary_color": primary_color,
+        "secondary_color": secondary_color,
+        "selected_features": selected_features,
+        "questionnaire_answers": (
+            payload_data.get("answers")
             if isinstance(payload_data.get("answers"), dict)
-            else {},
-            "delivery": {
-                "status": "pending",
-                "delivered_at": None,
-            },
-            "selected_templates": normalized_selected,
-            "generated_templates": saved_html_templates,
-        }
+            else {}
+        ),
+        "delivery": delivery_record,
+        "delivery_status": "pending",
+        "delivery_timestamp": None,
+        "selected_templates": normalized_selected,
+        "generated_templates": generated_meta,
+        "images": list(images_meta_by_file.values()),
+        "ai_summary": ai_summary,
+    }
 
-        ai_summary = payload_data.get("ai_summary")
-        if isinstance(ai_summary, dict) and _safe_str(ai_summary.get("summary")):
-            (target_dir / "ai-summary.json").write_text(
-                json.dumps(ai_summary, indent=2),
-                encoding="utf-8",
+
+def save_submission(
+    payload_data: dict[str, Any],
+    generated_templates: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Persist a complete submission into Firebase Firestore and confirm before returning."""
+    db = get_firestore_client()
+    all_generated = list(generated_templates or [])
+
+    with STORAGE_WRITE_LOCK:
+        # Guard against accidental double-submit retries of the same session.
+        existing_doc = _find_existing_submission_by_session(
+            db, _safe_str(payload_data.get("session_id"))
+        )
+        if existing_doc:
+            ref_id = _safe_str(existing_doc.get("reference_id"))
+            return {
+                "reference_id": ref_id,
+                "storage_type": "firestore",
+                "duplicate_prevented": True,
+                "files": [
+                    img.get("filename")
+                    for img in (existing_doc.get("images") or [])
+                    if isinstance(img, dict) and img.get("filename")
+                ],
+                "saved_template_count": len(existing_doc.get("generated_templates") or []),
+                "saved_image_count": len(existing_doc.get("images") or []),
+            }
+
+        preferred_ref = _safe_str(payload_data.get("reference_id"))
+        year = datetime.now(timezone.utc).year
+        candidates: list[str] = []
+        if preferred_ref and REFERENCE_ID_PATTERN.match(preferred_ref):
+            candidates.append(preferred_ref)
+        for _ in range(25):
+            candidates.append(f"BR-{year}-{random.randint(1000, 9999)}")
+        candidates.append(f"BR-{year}-{int(datetime.now(timezone.utc).timestamp())}")
+
+        created_ref_id = None
+        created_record = None
+        collection_ref = db.collection(FIRESTORE_COLLECTION)
+
+        for candidate_ref in candidates:
+            record = _build_firestore_submission_document(
+                reference_id=candidate_ref,
+                payload_data=payload_data,
+                generated_templates=all_generated,
             )
-            record["ai_summary"] = ai_summary
+            try:
+                collection_ref.document(candidate_ref).create(record)
+                created_ref_id = candidate_ref
+                created_record = record
+                break
+            except AlreadyExists:
+                continue
 
-        (target_dir / "user-details.json").write_text(
-            json.dumps(record, indent=2),
-            encoding="utf-8",
-        )
-        (target_dir / "README.md").write_text(
-            _format_submission_readme(record),
-            encoding="utf-8",
-        )
-        _update_submissions_index(storage_dir, record)
+        if not created_ref_id or created_record is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to allocate a unique reference ID in Firestore.",
+            )
 
-        return {
-            "reference_id": reference_id,
-            "folder": str(target_dir),
-            "files": [
-                "user-details.json",
-                "README.md",
-                *[f"images/{name}" for name in saved_images],
-                *[tpl["html_file"] for tpl in saved_html_templates],
-            ],
-            "saved_template_count": len(saved_html_templates),
-            "saved_image_count": len(saved_images),
-        }
+    local_files = _save_local_preview_artifacts(
+        reference_id=created_ref_id,
+        record=created_record,
+        generated_templates=all_generated,
+    )
+
+    return {
+        "reference_id": created_ref_id,
+        "storage_type": "firestore",
+        "duplicate_prevented": False,
+        "files": local_files,
+        "saved_template_count": len(created_record.get("generated_templates") or []),
+        "saved_image_count": len(created_record.get("images") or []),
+    }
+
+
+def save_submission_to_disk(
+    payload_data: dict[str, Any],
+    generated_templates: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Backward-compatible wrapper now backed primarily by Firestore."""
+    return save_submission(
+        payload_data=payload_data,
+        generated_templates=generated_templates,
+    )
 
 
 def _parse_submission_readme(md_text: str) -> dict[str, Any]:
@@ -973,23 +1187,262 @@ def _build_normalized_submission(reference_id: str, local_dir: Path) -> dict[str
     }
 
 
-def list_all_submissions() -> list[dict[str, Any]]:
-    """Load all submissions directly from SUBMISSION_STORAGE_DIR."""
-    if not SUBMISSION_STORAGE_DIR.is_dir():
-        return []
+def _has_local_html_template(reference_id: str, template_id: str) -> bool:
+    if not REFERENCE_ID_PATTERN.match(reference_id) or not TEMPLATE_ID_PATTERN.match(str(template_id)):
+        return False
+    templates_dir = (SUBMISSION_STORAGE_DIR / reference_id / "templates").resolve()
+    target = (templates_dir / f"template-{template_id}.html").resolve()
+    return templates_dir.is_dir() and target.parent == templates_dir and target.is_file()
 
+
+def _normalize_firestore_submission(raw_doc: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Firestore document into the admin API submission schema."""
+    ref_id = _safe_str(raw_doc.get("reference_id"))
+    user_raw = raw_doc.get("user") if isinstance(raw_doc.get("user"), dict) else {}
+    project_raw = (
+        raw_doc.get("project") if isinstance(raw_doc.get("project"), dict) else {}
+    )
+    color_raw = (
+        project_raw.get("color_scheme")
+        if isinstance(project_raw.get("color_scheme"), dict)
+        else {}
+    )
+
+    user_name = _safe_str(user_raw.get("full_name") or raw_doc.get("user_name"))
+    user_email = _safe_str(user_raw.get("email") or raw_doc.get("user_email"))
+    user_notes = _safe_str(user_raw.get("notes") or raw_doc.get("contact_notes"))
+
+    features_raw = project_raw.get("selected_features") or raw_doc.get("selected_features")
+    if isinstance(features_raw, list):
+        selected_features = [str(f).strip() for f in features_raw if str(f).strip()]
+    elif features_raw:
+        selected_features = [str(features_raw).strip()]
+    else:
+        selected_features = []
+
+    raw_delivery = raw_doc.get("delivery")
+    if not isinstance(raw_delivery, dict) and raw_doc.get("delivery_status"):
+        raw_delivery = {
+            "status": raw_doc.get("delivery_status"),
+            "delivered_at": raw_doc.get("delivery_timestamp"),
+        }
+    delivery = _normalize_delivery(raw_delivery)
+
+    ai_summary = _normalize_ai_summary(raw_doc.get("ai_summary"))
+
+    raw_generated = (
+        raw_doc.get("generated_templates")
+        if isinstance(raw_doc.get("generated_templates"), list)
+        else []
+    )
+    raw_selected = (
+        raw_doc.get("selected_templates")
+        if isinstance(raw_doc.get("selected_templates"), list)
+        else []
+    )
+    raw_images = (
+        raw_doc.get("images") if isinstance(raw_doc.get("images"), list) else []
+    )
+
+    normalized_generated: list[dict[str, Any]] = []
+    gen_by_id: dict[str, dict[str, Any]] = {}
+    for idx, gen in enumerate(raw_generated, start=1):
+        if not isinstance(gen, dict):
+            continue
+        tpl_id = _safe_str(gen.get("id") or gen.get("template_id") or idx)
+        tpl_name = _safe_str(gen.get("template_name") or gen.get("name")) or f"Template {tpl_id}"
+        tpl_style = _safe_str(gen.get("style"))
+        tpl_desc = _safe_str(gen.get("template_description") or gen.get("description"))
+        image_file = _safe_str(gen.get("image_file")) or f"template-{tpl_id}.svg"
+        html_available = _has_local_html_template(ref_id, tpl_id)
+        preview_url = (
+            f"/api/admin/submissions/{ref_id}/templates/{tpl_id}/preview"
+            if html_available
+            else ""
+        )
+        image_url = f"/api/admin/submissions/{ref_id}/images/{image_file}"
+
+        entry = {
+            "id": tpl_id,
+            "template_id": tpl_id,
+            "name": tpl_name,
+            "template_name": tpl_name,
+            "template_filename": _safe_str(gen.get("template_filename")) or image_file,
+            "style": tpl_style,
+            "description": tpl_desc,
+            "template_description": tpl_desc,
+            "image_file": image_file,
+            "image_url": image_url,
+            "image_available": bool(image_file),
+            "preview_url": preview_url,
+            "preview_available": html_available,
+            "is_selected": bool(gen.get("is_selected")),
+        }
+        gen_by_id[tpl_id] = entry
+        normalized_generated.append(entry)
+
+    normalized_selected: list[dict[str, Any]] = []
+    for idx, tpl in enumerate(raw_selected, start=1):
+        if not isinstance(tpl, dict):
+            continue
+        tpl_id = _safe_str(tpl.get("template_id") or tpl.get("id") or idx)
+        matched_gen = gen_by_id.get(tpl_id)
+        tpl_name = _safe_str(tpl.get("template_name") or tpl.get("name")) or (
+            matched_gen["name"] if matched_gen else "Untitled Template"
+        )
+        tpl_style = _safe_str(tpl.get("style")) or (
+            matched_gen["style"] if matched_gen else ""
+        )
+        tpl_desc = _safe_str(tpl.get("template_description") or tpl.get("description")) or (
+            matched_gen["description"] if matched_gen else ""
+        )
+        image_file = _safe_str(tpl.get("image_file") or tpl.get("template_filename")) or Path(
+            _safe_str(tpl.get("local_image_path"))
+        ).name or f"template-{tpl_id}.svg"
+        image_url = f"/api/admin/submissions/{ref_id}/images/{image_file}" if image_file else ""
+        html_available = _has_local_html_template(ref_id, tpl_id)
+        preview_url = (
+            f"/api/admin/submissions/{ref_id}/templates/{tpl_id}/preview"
+            if html_available
+            else ""
+        )
+
+        normalized_selected.append(
+            {
+                "id": tpl.get("id", tpl_id),
+                "template_id": tpl_id,
+                "name": tpl_name,
+                "template_name": tpl_name,
+                "style": tpl_style,
+                "description": tpl_desc,
+                "template_description": tpl_desc,
+                "image_file": image_file,
+                "template_filename": image_file,
+                "image_url": image_url,
+                "preview_url": preview_url,
+                "image_available": bool(image_url),
+                "preview_available": html_available,
+                "is_selected": True,
+            }
+        )
+
+    normalized_images: list[dict[str, Any]] = []
+    seen_img_files: set[str] = set()
+    for img in raw_images:
+        if not isinstance(img, dict):
+            continue
+        filename = _safe_str(img.get("filename") or img.get("template_filename"))
+        if not filename or filename in seen_img_files:
+            continue
+        seen_img_files.add(filename)
+        tpl_id = _safe_str(img.get("template_id"))
+        html_available = bool(tpl_id and _has_local_html_template(ref_id, tpl_id))
+        img_url = f"/api/admin/submissions/{ref_id}/images/{filename}"
+        normalized_images.append(
+            {
+                "filename": filename,
+                "template_id": tpl_id,
+                "template_name": _safe_str(img.get("template_name") or img.get("title")) or filename,
+                "template_filename": filename,
+                "template_description": _safe_str(img.get("template_description")),
+                "title": _safe_str(img.get("title") or img.get("template_name")) or filename,
+                "style": _safe_str(img.get("style")),
+                "url": img_url,
+                "image_url": img_url,
+                "preview_url": (
+                    f"/api/admin/submissions/{ref_id}/templates/{tpl_id}/preview"
+                    if html_available
+                    else ""
+                ),
+                "preview_available": html_available,
+                "is_selected": bool(img.get("is_selected")),
+            }
+        )
+
+    # Guarantee every selected template is represented in normalized_images.
+    for sel in normalized_selected:
+        if sel["image_file"] and sel["image_file"] not in seen_img_files:
+            seen_img_files.add(sel["image_file"])
+            normalized_images.append(
+                {
+                    "filename": sel["image_file"],
+                    "template_id": sel["template_id"],
+                    "template_name": sel["template_name"],
+                    "template_filename": sel["image_file"],
+                    "template_description": sel["template_description"],
+                    "title": sel["template_name"],
+                    "style": sel["style"],
+                    "url": sel["image_url"],
+                    "image_url": sel["image_url"],
+                    "preview_url": sel["preview_url"],
+                    "preview_available": sel["preview_available"],
+                    "is_selected": True,
+                }
+            )
+
+    return {
+        "reference_id": ref_id,
+        "submitted_at": _safe_str(raw_doc.get("submitted_at")),
+        "status": _safe_str(raw_doc.get("status")) or "submitted",
+        "delivery": delivery,
+        "source": "firestore",
+        "user": {
+            "full_name": user_name,
+            "email": user_email,
+            "notes": user_notes,
+        },
+        "project": {
+            "project_name": _safe_str(project_raw.get("project_name") or raw_doc.get("project_name")),
+            "website_category": _safe_str(
+                project_raw.get("website_category") or raw_doc.get("project_category")
+            ),
+            "original_idea": _safe_str(
+                project_raw.get("original_idea") or raw_doc.get("original_idea")
+            ),
+            "target_audience": _safe_str(
+                project_raw.get("target_audience") or raw_doc.get("target_audience")
+            ),
+            "project_goal": _safe_str(
+                project_raw.get("project_goal") or raw_doc.get("project_goals")
+            ),
+            "visual_style": _safe_str(
+                project_raw.get("visual_style") or raw_doc.get("visual_style")
+            ),
+            "color_scheme": {
+                "name": _safe_str(color_raw.get("name")),
+                "primary": _safe_str(
+                    color_raw.get("primary") or raw_doc.get("primary_color")
+                ),
+                "secondary": _safe_str(
+                    color_raw.get("secondary") or raw_doc.get("secondary_color")
+                ),
+            },
+            "other_preferences": _safe_str(project_raw.get("other_preferences")),
+            "selected_features": selected_features,
+        },
+        "questionnaire_answers": (
+            raw_doc.get("questionnaire_answers")
+            if isinstance(raw_doc.get("questionnaire_answers"), dict)
+            else {}
+        ),
+        "selected_templates": normalized_selected,
+        "generated_templates": normalized_generated,
+        "images": normalized_images,
+        "ai_summary": ai_summary,
+    }
+
+
+def list_all_submissions() -> list[dict[str, Any]]:
+    """Load all submissions directly from Firebase Firestore."""
+    db = get_firestore_client()
     submissions: list[dict[str, Any]] = []
-    for entry in SUBMISSION_STORAGE_DIR.iterdir():
-        if not entry.is_dir():
+    for snap in db.collection(FIRESTORE_COLLECTION).stream():
+        raw = snap.to_dict() or {}
+        if not isinstance(raw, dict):
             continue
-        if not REFERENCE_ID_PATTERN.match(entry.name):
-            continue
-        if (
-            (entry / "user-details.json").is_file()
-            or (entry / "README.md").is_file()
-            or (entry / "images").is_dir()
-        ):
-            submissions.append(_build_normalized_submission(entry.name, entry))
+        if not raw.get("reference_id"):
+            raw["reference_id"] = snap.id
+        submissions.append(_normalize_firestore_submission(raw))
 
     def _sort_key(item: dict[str, Any]) -> tuple[float, str]:
         dt = _parse_iso_datetime(item.get("submitted_at"))
@@ -1002,21 +1455,14 @@ def list_all_submissions() -> list[dict[str, Any]]:
 
 def get_submission_by_reference_id(reference_id: str) -> dict[str, Any]:
     ref_id = validate_reference_id(reference_id)
-    if not SUBMISSION_STORAGE_DIR.is_dir():
+    db = get_firestore_client()
+    snap = db.collection(FIRESTORE_COLLECTION).document(ref_id).get()
+    if not snap.exists:
         raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
-
-    candidate = (SUBMISSION_STORAGE_DIR / ref_id).resolve()
-    if candidate.parent != SUBMISSION_STORAGE_DIR.resolve() or not candidate.is_dir():
-        raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
-
-    if not (
-        (candidate / "user-details.json").is_file()
-        or (candidate / "README.md").is_file()
-        or (candidate / "images").is_dir()
-    ):
-        raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
-
-    return _build_normalized_submission(ref_id, candidate)
+    raw = snap.to_dict() or {}
+    if not raw.get("reference_id"):
+        raw["reference_id"] = snap.id
+    return _normalize_firestore_submission(raw)
 
 
 def get_saved_template_html(reference_id: str, template_id: str) -> str:
@@ -1072,7 +1518,7 @@ def compute_dashboard_stats(submissions: list[dict[str, Any]]) -> dict[str, int]
 
 
 def update_submission_delivery_status(reference_id: str, requested_status: str) -> dict[str, Any]:
-    """Update a submission's delivery status and timestamp inside user-details.json."""
+    """Update a submission's delivery status and timestamp inside Firestore."""
     ref_id = validate_reference_id(reference_id)
     normalized_status = _safe_str(requested_status).lower()
     if normalized_status not in {"pending", "delivered"}:
@@ -1081,35 +1527,12 @@ def update_submission_delivery_status(reference_id: str, requested_status: str) 
             detail="Delivery status must be 'pending' or 'delivered'.",
         )
 
-    if not SUBMISSION_STORAGE_DIR.is_dir():
-        raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
+    db = get_firestore_client()
+    doc_ref = db.collection(FIRESTORE_COLLECTION).document(ref_id)
 
     with STORAGE_WRITE_LOCK:
-        target_dir = (SUBMISSION_STORAGE_DIR / ref_id).resolve()
-        if target_dir.parent != SUBMISSION_STORAGE_DIR.resolve() or not target_dir.is_dir():
-            raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
-
-        details_path = target_dir / "user-details.json"
-        if details_path.is_file():
-            existing_json = _read_json_safe(details_path)
-            if existing_json is None:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Submission user-details.json is corrupted and could not be parsed.",
-                )
-            record = dict(existing_json)
-        elif (target_dir / "README.md").is_file() or (target_dir / "images").is_dir():
-            # Preserve parsed structure if only README.md existed previously.
-            normalized = _build_normalized_submission(ref_id, target_dir)
-            record = {
-                "reference_id": normalized["reference_id"],
-                "submitted_at": normalized["submitted_at"],
-                "status": normalized["status"],
-                "user": normalized["user"],
-                "project": normalized["project"],
-                "selected_templates": normalized["selected_templates"],
-            }
-        else:
+        snap = doc_ref.get()
+        if not snap.exists:
             raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
 
         delivered_at = (
@@ -1121,14 +1544,32 @@ def update_submission_delivery_status(reference_id: str, requested_status: str) 
             "status": normalized_status,
             "delivered_at": delivered_at,
         }
-        record["delivery"] = delivery_record
 
-        details_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        doc_ref.update(
+            {
+                "delivery": delivery_record,
+                "delivery_status": normalized_status,
+                "delivery_timestamp": delivered_at,
+            }
+        )
+
+        # Best-effort sync to any local submission-logs directory if present.
+        details_path = (SUBMISSION_STORAGE_DIR / ref_id / "user-details.json").resolve()
+        if (
+            SUBMISSION_STORAGE_DIR.is_dir()
+            and details_path.is_file()
+            and details_path.parent.parent == SUBMISSION_STORAGE_DIR.resolve()
+        ):
+            existing_json = _read_json_safe(details_path)
+            if isinstance(existing_json, dict):
+                existing_json["delivery"] = delivery_record
+                details_path.write_text(json.dumps(existing_json, indent=2), encoding="utf-8")
 
     return {
         "success": True,
         "reference_id": ref_id,
         "delivery": delivery_record,
+        "persisted_to": ["firestore"],
     }
 
 
@@ -1137,14 +1578,62 @@ def resolve_submission_image_path(reference_id: str, filename: str) -> Path:
     safe_name = validate_image_filename(filename)
 
     images_dir = (SUBMISSION_STORAGE_DIR / ref_id / "images").resolve()
-    if not images_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Submission images directory not found.")
+    if images_dir.is_dir():
+        target = (images_dir / safe_name).resolve()
+        if target.parent == images_dir and target.is_file():
+            return target
 
-    target = (images_dir / safe_name).resolve()
-    if target.parent != images_dir or not target.is_file():
-        raise HTTPException(status_code=404, detail="Submission image not found.")
+    if PUBLIC_IMAGES_DIR.is_dir():
+        public_target = (PUBLIC_IMAGES_DIR / safe_name).resolve()
+        if public_target.parent == PUBLIC_IMAGES_DIR.resolve() and public_target.is_file():
+            return public_target
 
-    return target
+    raise HTTPException(status_code=404, detail="Submission image not found.")
+
+
+def render_fallback_submission_svg(reference_id: str, filename: str) -> str | None:
+    """Reconstruct a lightweight SVG preview from Firestore metadata when ephemeral local files are absent."""
+    safe_name = validate_image_filename(filename)
+    if Path(safe_name).suffix.lower() != ".svg":
+        return None
+
+    submission = get_submission_by_reference_id(reference_id)
+    project = submission.get("project") or {}
+    colors = project.get("color_scheme") or {}
+
+    matched_meta = None
+    for item in [
+        *(submission.get("images") or []),
+        *(submission.get("selected_templates") or []),
+        *(submission.get("generated_templates") or []),
+    ]:
+        if not isinstance(item, dict):
+            continue
+        item_file = _safe_str(
+            item.get("filename") or item.get("image_file") or item.get("template_filename")
+        )
+        if item_file == safe_name:
+            matched_meta = item
+            break
+
+    if not matched_meta:
+        return None
+
+    return _build_template_preview_svg(
+        template_name=_safe_str(
+            matched_meta.get("template_name")
+            or matched_meta.get("name")
+            or matched_meta.get("title")
+        )
+        or safe_name,
+        template_style=_safe_str(matched_meta.get("style")),
+        template_description=_safe_str(
+            matched_meta.get("template_description") or matched_meta.get("description")
+        ),
+        project_name=_safe_str(project.get("project_name")),
+        primary_color=_safe_str(colors.get("primary")),
+        secondary_color=_safe_str(colors.get("secondary")),
+    )
 
 
 def _build_groq_prompt(submission: dict[str, Any]) -> str:
@@ -1260,7 +1749,20 @@ def generate_and_store_summary(
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    local_dir = (SUBMISSION_STORAGE_DIR / submission["reference_id"]).resolve()
+    ref_id = submission["reference_id"]
+    db = get_firestore_client()
+    try:
+        db.collection(FIRESTORE_COLLECTION).document(ref_id).update(
+            {"ai_summary": summary_record}
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to save AI summary to Firestore ({type(exc).__name__}).",
+        )
+
+    persisted_to = ["firestore"]
+    local_dir = (SUBMISSION_STORAGE_DIR / ref_id).resolve()
     if (
         SUBMISSION_STORAGE_DIR.is_dir()
         and local_dir.parent == SUBMISSION_STORAGE_DIR.resolve()
@@ -1271,16 +1773,167 @@ def generate_and_store_summary(
                 json.dumps(summary_record, indent=2),
                 encoding="utf-8",
             )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Failed to save AI summary to submission folder ({type(exc).__name__}).",
-            )
+            persisted_to.append("filesystem")
+        except Exception:
+            pass
 
     return {
         "success": True,
-        "reference_id": submission["reference_id"],
+        "reference_id": ref_id,
         "cached": False,
-        "persisted_to": ["filesystem"],
+        "persisted_to": persisted_to,
         "ai_summary": summary_record,
+    }
+
+
+def migrate_local_submissions_to_firestore(dry_run: bool = False) -> dict[str, Any]:
+    """Safely migrate existing local submission-logs folders into Firestore without deleting local files."""
+    if not SUBMISSION_STORAGE_DIR.is_dir():
+        return {
+            "migrated": [],
+            "skipped_existing": [],
+            "errors": [],
+            "scanned": 0,
+            "dry_run": dry_run,
+        }
+
+    db = None if dry_run else get_firestore_client()
+    migrated: list[str] = []
+    skipped_existing: list[str] = []
+    errors: list[dict[str, str]] = []
+    scanned = 0
+
+    for entry in sorted(SUBMISSION_STORAGE_DIR.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or not REFERENCE_ID_PATTERN.match(entry.name):
+            continue
+        if not (
+            (entry / "user-details.json").is_file()
+            or (entry / "README.md").is_file()
+            or (entry / "images").is_dir()
+        ):
+            continue
+
+        scanned += 1
+        ref_id = entry.name
+        try:
+            normalized = _build_normalized_submission(ref_id, entry)
+            project_raw = normalized.get("project") or {}
+            user_raw = normalized.get("user") or {}
+            colors_raw = project_raw.get("color_scheme") or {}
+            delivery_raw = normalized.get("delivery") or {"status": "pending", "delivered_at": None}
+
+            # Store metadata only (strip any large binary/HTML fields)
+            clean_selected = [
+                {
+                    "id": tpl.get("id", tpl.get("template_id")),
+                    "template_id": _safe_str(tpl.get("template_id") or tpl.get("id")),
+                    "name": _safe_str(tpl.get("name")),
+                    "template_name": _safe_str(tpl.get("template_name") or tpl.get("name")),
+                    "style": _safe_str(tpl.get("style")),
+                    "description": _safe_str(tpl.get("description")),
+                    "template_description": _safe_str(
+                        tpl.get("template_description") or tpl.get("description")
+                    ),
+                    "image_file": _safe_str(tpl.get("image_file")),
+                    "template_filename": _safe_str(
+                        tpl.get("template_filename") or tpl.get("image_file")
+                    ),
+                    "image_url": _safe_str(tpl.get("image_url")),
+                    "preview_url": "",
+                    "is_selected": True,
+                }
+                for tpl in (normalized.get("selected_templates") or [])
+            ]
+            clean_generated = [
+                {
+                    "id": _safe_str(gen.get("id")),
+                    "template_id": _safe_str(gen.get("template_id") or gen.get("id")),
+                    "name": _safe_str(gen.get("name")),
+                    "template_name": _safe_str(gen.get("template_name") or gen.get("name")),
+                    "style": _safe_str(gen.get("style")),
+                    "description": _safe_str(gen.get("description")),
+                    "template_description": _safe_str(
+                        gen.get("template_description") or gen.get("description")
+                    ),
+                    "image_file": _safe_str(gen.get("image_file")),
+                    "template_filename": _safe_str(gen.get("template_filename")),
+                    "image_url": _safe_str(gen.get("image_url")),
+                    "preview_url": "",
+                    "is_selected": bool(gen.get("is_selected")),
+                }
+                for gen in (normalized.get("generated_templates") or [])
+            ]
+            clean_images = [
+                {
+                    "filename": _safe_str(img.get("filename")),
+                    "template_id": _safe_str(img.get("template_id")),
+                    "template_name": _safe_str(img.get("template_name")),
+                    "template_filename": _safe_str(img.get("template_filename")),
+                    "template_description": _safe_str(img.get("template_description")),
+                    "title": _safe_str(img.get("title")),
+                    "style": _safe_str(img.get("style")),
+                    "url": _safe_str(img.get("url")),
+                    "image_url": _safe_str(img.get("image_url")),
+                    "is_selected": bool(img.get("is_selected")),
+                }
+                for img in (normalized.get("images") or [])
+            ]
+
+            firestore_doc = {
+                "reference_id": ref_id,
+                "submitted_at": normalized.get("submitted_at")
+                or datetime.now(timezone.utc).isoformat(),
+                "session_id": _safe_str(
+                    (_read_json_safe(entry / "user-details.json") or {}).get("session_id")
+                ),
+                "status": normalized.get("status") or "submitted",
+                "source": "firestore",
+                "migrated_from": "submission-logs",
+                "user": user_raw,
+                "user_name": _safe_str(user_raw.get("full_name")),
+                "user_email": _safe_str(user_raw.get("email")),
+                "contact_notes": _safe_str(user_raw.get("notes")),
+                "project": project_raw,
+                "project_name": _safe_str(project_raw.get("project_name")),
+                "project_category": _safe_str(project_raw.get("website_category")),
+                "original_idea": _safe_str(project_raw.get("original_idea")),
+                "target_audience": _safe_str(project_raw.get("target_audience")),
+                "project_goals": _safe_str(project_raw.get("project_goal")) or None,
+                "visual_style": _safe_str(project_raw.get("visual_style")),
+                "primary_color": _safe_str(colors_raw.get("primary")),
+                "secondary_color": _safe_str(colors_raw.get("secondary")),
+                "selected_features": list(project_raw.get("selected_features") or []),
+                "questionnaire_answers": normalized.get("questionnaire_answers") or {},
+                "delivery": delivery_raw,
+                "delivery_status": delivery_raw.get("status", "pending"),
+                "delivery_timestamp": delivery_raw.get("delivered_at"),
+                "selected_templates": clean_selected,
+                "generated_templates": clean_generated,
+                "images": clean_images,
+                "ai_summary": normalized.get("ai_summary")
+                or _normalize_ai_summary(None),
+            }
+
+            if dry_run:
+                migrated.append(ref_id)
+                continue
+
+            doc_ref = db.collection(FIRESTORE_COLLECTION).document(ref_id)
+            if doc_ref.get().exists:
+                skipped_existing.append(ref_id)
+                continue
+            try:
+                doc_ref.create(firestore_doc)
+                migrated.append(ref_id)
+            except AlreadyExists:
+                skipped_existing.append(ref_id)
+        except Exception as exc:
+            errors.append({"reference_id": ref_id, "error": str(exc)})
+
+    return {
+        "migrated": migrated,
+        "skipped_existing": skipped_existing,
+        "errors": errors,
+        "scanned": scanned,
+        "dry_run": dry_run,
     }
