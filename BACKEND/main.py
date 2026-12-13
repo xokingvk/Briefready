@@ -21,9 +21,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from google import genai
+from google.genai import types
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -42,6 +43,14 @@ try:
         format_features_list,
         generate_dynamic_questions,
     )
+    from .template_job_service import (
+        DEFAULT_GEMINI_WORKERS,
+        get_template_job_snapshot,
+        iter_job_sse_events,
+        retry_failed_template_slot,
+        start_or_resume_template_job,
+    )
+    from .pdf_receipt_service import generate_submission_receipt_pdf
     from .admin_service import (
         SUBMISSION_STORAGE_DIR,
         compute_dashboard_stats,
@@ -49,6 +58,7 @@ try:
         get_saved_template_html,
         get_storage_status,
         get_submission_by_reference_id,
+        get_submission_for_receipt,
         list_all_submissions,
         render_fallback_submission_svg,
         resolve_submission_image_path,
@@ -62,6 +72,14 @@ except ImportError:
         format_features_list,
         generate_dynamic_questions,
     )
+    from template_job_service import (
+        DEFAULT_GEMINI_WORKERS,
+        get_template_job_snapshot,
+        iter_job_sse_events,
+        retry_failed_template_slot,
+        start_or_resume_template_job,
+    )
+    from pdf_receipt_service import generate_submission_receipt_pdf
     from admin_service import (
         SUBMISSION_STORAGE_DIR,
         compute_dashboard_stats,
@@ -69,6 +87,7 @@ except ImportError:
         get_saved_template_html,
         get_storage_status,
         get_submission_by_reference_id,
+        get_submission_for_receipt,
         list_all_submissions,
         render_fallback_submission_svg,
         resolve_submission_image_path,
@@ -141,7 +160,16 @@ Rules:
 """
     for attempt in range(max_retries):
         try:
-            response = client.models.generate_content(model=TEXT_MODEL, contents=prompt)
+            try:
+                response = client.models.generate_content(
+                    model=TEXT_MODEL,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json"
+                    ),
+                )
+            except TypeError:
+                response = client.models.generate_content(model=TEXT_MODEL, contents=prompt)
             data = _extract_json(response.text)
             directions = data.get("design_directions")
             if not isinstance(directions, list) or len(directions) != 5:
@@ -228,10 +256,13 @@ Requirements:
                 raise
 
 
-def generate_templates(project_brief, max_workers=2):
-    """Generate five website templates using two parallel Gemini requests."""
+def generate_templates(project_brief, max_workers=None):
+    """Generate five website templates using bounded parallel Gemini requests."""
     if not isinstance(project_brief, str) or not project_brief.strip():
         raise ValueError("Please provide a non-empty project brief.")
+
+    if max_workers is None:
+        max_workers = DEFAULT_GEMINI_WORKERS
 
     print("Analysing your brief and planning five design directions...")
     directions = generate_design_directions(project_brief)
@@ -444,6 +475,84 @@ def health():
     }
 
 
+class TemplateJobRequest(BriefRequest):
+    force_restart: bool = False
+
+
+@app.post("/api/templates/jobs")
+def start_template_job_api(request: TemplateJobRequest):
+    """Start (or resume) an asynchronous progressive Gemini template generation job."""
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini template generation is unavailable: GEMINI_API_KEY is not configured.",
+        )
+
+    complete_brief = build_complete_brief(request)
+    snapshot, deduplicated = start_or_resume_template_job(
+        session_id=request.session_id,
+        project_brief=complete_brief,
+        directions_fn=generate_design_directions,
+        generate_single_fn=generate_single_template,
+        cache_dict=GENERATED_TEMPLATES_CACHE,
+        cache_lock=CACHE_LOCK,
+        max_cached_sessions=MAX_CACHED_SESSIONS,
+        force_restart=request.force_restart,
+    )
+    return {
+        "success": True,
+        "deduplicated": deduplicated,
+        "job": snapshot,
+    }
+
+
+@app.get("/api/templates/jobs/{job_id}")
+def get_template_job_api(job_id: str):
+    """Return current template generation job status, stage, metrics, and completed templates."""
+    snapshot = get_template_job_snapshot(job_id)
+    return {
+        "success": True,
+        "job": snapshot,
+    }
+
+
+@app.get("/api/templates/jobs/{job_id}/stream")
+def stream_template_job_api(job_id: str):
+    """Stream real-time Server-Sent Events (SSE) for template generation progress."""
+    return StreamingResponse(
+        iter_job_sse_events(job_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/templates/jobs/{job_id}/templates/{template_id}/retry")
+def retry_template_slot_api(job_id: str, template_id: int):
+    """Retry a single failed template slot without discarding completed templates."""
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini template generation is unavailable: GEMINI_API_KEY is not configured.",
+        )
+    snapshot = retry_failed_template_slot(
+        job_id=job_id,
+        template_id=template_id,
+        directions_fn=generate_design_directions,
+        generate_single_fn=generate_single_template,
+        cache_dict=GENERATED_TEMPLATES_CACHE,
+        cache_lock=CACHE_LOCK,
+        max_cached_sessions=MAX_CACHED_SESSIONS,
+    )
+    return {
+        "success": True,
+        "job": snapshot,
+    }
+
+
 @app.post("/api/templates/generate")
 def generate_templates_api(request: BriefRequest):
     if client is None:
@@ -453,7 +562,7 @@ def generate_templates_api(request: BriefRequest):
         )
     try:
         complete_brief = build_complete_brief(request)
-        results = generate_templates(complete_brief, max_workers=2)
+        results = generate_templates(complete_brief, max_workers=DEFAULT_GEMINI_WORKERS)
         with CACHE_LOCK:
             if request.session_id not in GENERATED_TEMPLATES_CACHE and len(GENERATED_TEMPLATES_CACHE) >= MAX_CACHED_SESSIONS:
                 # Remove the oldest inserted session to keep notebook memory bounded.
@@ -537,6 +646,8 @@ class FinalSubmissionRequest(BaseModel):
     ai_questions: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
     ai_answers: dict[str, Any] | list[dict[str, Any]] = Field(default_factory=dict)
     final_requirements: dict[str, Any] | None = Field(default=None)
+    generation_job_id: str | None = Field(default=None, max_length=64)
+    generation_metadata: dict[str, Any] | None = Field(default=None)
     selected_templates: list[SelectedTemplateDetails] = Field(min_length=1, max_length=20)
     generated_templates: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
 
@@ -609,6 +720,30 @@ def submit_project_api(request: FinalSubmissionRequest):
 
 
 print("Final submission + Firebase Firestore storage endpoint is ready.")
+
+
+@app.get("/api/projects/{reference_id}/receipt")
+def download_submission_receipt_pdf(reference_id: str, session_id: str = ""):
+    """Generate and return a printable PDF receipt from the persisted Firestore submission."""
+    submission = get_submission_for_receipt(reference_id, session_id=session_id)
+    try:
+        pdf_bytes = generate_submission_receipt_pdf(submission)
+    except Exception as exc:
+        print(f"[BriefReady] PDF receipt generation failed for {reference_id}: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to generate the PDF receipt right now. Please try again.",
+        ) from exc
+
+    safe_ref = submission["reference_id"]
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="BriefReady-Receipt-{safe_ref}.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 # ==============================================================================

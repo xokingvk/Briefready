@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html as html_lib
+import hmac
 import json
 import os
 import random
@@ -620,6 +621,12 @@ def _build_firestore_submission_document(
         "ai_questions": raw_ai_questions,
         "ai_answers": normalized_ai_answers,
         "final_requirements": final_requirements,
+        "generation_job_id": _safe_str(payload_data.get("generation_job_id")) or None,
+        "generation_metadata": (
+            payload_data.get("generation_metadata")
+            if isinstance(payload_data.get("generation_metadata"), dict)
+            else None
+        ),
         "delivery": delivery_record,
         "delivery_status": "pending",
         "delivery_timestamp": None,
@@ -1485,6 +1492,12 @@ def _normalize_firestore_submission(raw_doc: dict[str, Any]) -> dict[str, Any]:
             if isinstance(raw_doc.get("final_requirements"), dict)
             else None
         ),
+        "generation_job_id": _safe_str(raw_doc.get("generation_job_id")) or None,
+        "generation_metadata": (
+            raw_doc.get("generation_metadata")
+            if isinstance(raw_doc.get("generation_metadata"), dict)
+            else None
+        ),
         "selected_templates": normalized_selected,
         "generated_templates": normalized_generated,
         "images": normalized_images,
@@ -1522,6 +1535,32 @@ def get_submission_by_reference_id(reference_id: str) -> dict[str, Any]:
     raw = snap.to_dict() or {}
     if not raw.get("reference_id"):
         raw["reference_id"] = snap.id
+    return _normalize_firestore_submission(raw)
+
+
+def get_submission_for_receipt(
+    reference_id: str,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Fetch a saved Firestore submission strictly for receipt generation after verifying session ownership."""
+    ref_id = validate_reference_id(reference_id)
+    db = get_firestore_client()
+    snap = db.collection(FIRESTORE_COLLECTION).document(ref_id).get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail=f"Submission '{ref_id}' was not found.")
+    raw = snap.to_dict() or {}
+    if not raw.get("reference_id"):
+        raw["reference_id"] = snap.id
+
+    stored_session = _safe_str(raw.get("session_id"))
+    provided_session = _safe_str(session_id)
+    if stored_session:
+        if not provided_session or not hmac.compare_digest(stored_session, provided_session):
+            raise HTTPException(
+                status_code=403,
+                detail="Session verification failed for this submission receipt.",
+            )
+
     return _normalize_firestore_submission(raw)
 
 

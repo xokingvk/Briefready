@@ -72,6 +72,13 @@ export function ProjectProvider({ children }) {
   const [generatedTemplates, setGeneratedTemplates] = useState(
     Array.isArray(saved?.generatedTemplates) ? saved.generatedTemplates : []
   );
+  const [templateJobId, setTemplateJobId] = useState(saved?.templateJobId ?? null);
+  const [templateBriefSignature, setTemplateBriefSignature] = useState(
+    saved?.templateBriefSignature ?? ''
+  );
+  const [generationMetadata, setGenerationMetadata] = useState(
+    saved?.generationMetadata ?? null
+  );
   const [contactInfo, setContactInfo] = useState(
     saved?.contactInfo ?? { ...EMPTY_CONTACT }
   );
@@ -91,8 +98,30 @@ export function ProjectProvider({ children }) {
       Boolean(finalRequirements) ||
       selectedTemplates.length > 0 ||
       generatedTemplates.length > 0 ||
+      Boolean(templateJobId) ||
+      Boolean(generationMetadata) ||
       Boolean(contactInfo?.fullName || contactInfo?.email || contactInfo?.notes) ||
       Boolean(submissionResult);
+
+    const payloadToPersist = {
+      sessionId,
+      projectIdea,
+      answers,
+      currentQuestionIndex,
+      questionPhase,
+      aiQuestions,
+      aiAnswers,
+      aiQuestionIndex,
+      aiContextSignature,
+      finalRequirements,
+      selectedTemplates,
+      generatedTemplates,
+      templateJobId,
+      templateBriefSignature,
+      generationMetadata,
+      contactInfo,
+      submissionResult,
+    };
 
     try {
       if (!hasActiveData) {
@@ -101,25 +130,22 @@ export function ProjectProvider({ children }) {
       }
       window.sessionStorage.setItem(
         SESSION_STORAGE_KEY,
-        JSON.stringify({
-          sessionId,
-          projectIdea,
-          answers,
-          currentQuestionIndex,
-          questionPhase,
-          aiQuestions,
-          aiAnswers,
-          aiQuestionIndex,
-          aiContextSignature,
-          finalRequirements,
-          selectedTemplates,
-          generatedTemplates,
-          contactInfo,
-          submissionResult,
-        })
+        JSON.stringify(payloadToPersist)
       );
     } catch {
-      // Ignore storage errors in restricted browsing modes
+      // Fallback if 5 full HTML docs exceed browser sessionStorage quota:
+      // preserve templateJobId so /templates resumes live from backend seamlessly.
+      try {
+        window.sessionStorage.setItem(
+          SESSION_STORAGE_KEY,
+          JSON.stringify({
+            ...payloadToPersist,
+            generatedTemplates: generatedTemplates.map(({ html: _html, ...meta }) => meta),
+          })
+        );
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
     }
   }, [
     sessionId,
@@ -134,6 +160,9 @@ export function ProjectProvider({ children }) {
     finalRequirements,
     selectedTemplates,
     generatedTemplates,
+    templateJobId,
+    templateBriefSignature,
+    generationMetadata,
     contactInfo,
     submissionResult,
   ]);
@@ -151,6 +180,9 @@ export function ProjectProvider({ children }) {
     setFinalRequirements(null);
     setSelectedTemplates([]);
     setGeneratedTemplates([]);
+    setTemplateJobId(null);
+    setTemplateBriefSignature('');
+    setGenerationMetadata(null);
     setContactInfo({ ...EMPTY_CONTACT });
     setSubmissionResult(null);
     clearPersistedProjectStorage();
@@ -170,6 +202,9 @@ export function ProjectProvider({ children }) {
     setFinalRequirements(null);
     setSelectedTemplates([]);
     setGeneratedTemplates([]);
+    setTemplateJobId(null);
+    setTemplateBriefSignature('');
+    setGenerationMetadata(null);
     setContactInfo({ ...EMPTY_CONTACT });
     setSubmissionResult(null);
   }, []);
@@ -242,6 +277,9 @@ export function ProjectProvider({ children }) {
     totalQuestions: BASIC_QUESTIONS.length + aiQuestions.length,
     selectedTemplates,
     generatedTemplates,
+    templateJobId,
+    templateBriefSignature,
+    generationMetadata,
     selectedTemplate: selectedTemplates[0] || null,
     contactInfo,
     submissionResult,
@@ -261,6 +299,9 @@ export function ProjectProvider({ children }) {
     clearAiDiscoveryState,
     setSelectedTemplates,
     setGeneratedTemplates,
+    setTemplateJobId,
+    setTemplateBriefSignature,
+    setGenerationMetadata,
     toggleTemplateSelection,
     updateContactInfo,
     setSubmissionResult,

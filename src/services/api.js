@@ -1,4 +1,4 @@
-import { apiFetchJson } from '../config/api';
+import { apiFetchJson, buildApiUrl } from '../config/api';
 import { BASIC_QUESTIONS, LEGACY_OPTION_LABELS } from '../mock/questions';
 
 const SIMULATED_DELAY_MS = 140;
@@ -305,6 +305,184 @@ export async function getRequirementSummary({
   };
 }
 
+export function buildTemplateBriefSignature({
+  projectIdea = '',
+  answers = {},
+  aiQuestions = [],
+  aiAnswers = {},
+} = {}) {
+  return JSON.stringify({
+    idea: String(projectIdea || '').trim(),
+    answers,
+    aiQuestions: aiQuestions.map((q) => q?.id || q?.question),
+    aiAnswers,
+  });
+}
+
+/**
+ * Starts (or resumes) an asynchronous progressive Gemini template generation job.
+ */
+export async function startTemplateGenerationJob({
+  sessionId,
+  projectIdea,
+  answers = {},
+  aiQuestions = [],
+  aiAnswers = {},
+  forceRestart = false,
+  signal,
+} = {}) {
+  const data = await apiFetchJson('/api/templates/jobs', {
+    method: 'POST',
+    timeoutMs: 25000,
+    signal,
+    body: JSON.stringify({
+      session_id: sessionId || generateSessionId(),
+      project_idea: projectIdea,
+      answers,
+      ai_questions: aiQuestions,
+      ai_answers: aiAnswers,
+      force_restart: Boolean(forceRestart),
+    }),
+  });
+
+  if (!data?.success || !data?.job?.job_id) {
+    throw new Error('Unable to start template generation.');
+  }
+  return data.job;
+}
+
+export async function getTemplateGenerationJob(jobId, { signal } = {}) {
+  const data = await apiFetchJson(
+    `/api/templates/jobs/${encodeURIComponent(jobId)}`,
+    {
+      method: 'GET',
+      timeoutMs: 15000,
+      signal,
+    }
+  );
+  if (!data?.success || !data?.job) {
+    throw new Error('Unable to read template generation progress.');
+  }
+  return data.job;
+}
+
+export async function retryTemplateSlot(jobId, templateId) {
+  const data = await apiFetchJson(
+    `/api/templates/jobs/${encodeURIComponent(jobId)}/templates/${encodeURIComponent(templateId)}/retry`,
+    {
+      method: 'POST',
+      timeoutMs: 20000,
+    }
+  );
+  if (!data?.success || !data?.job) {
+    throw new Error('Unable to retry template generation.');
+  }
+  return data.job;
+}
+
+/**
+ * Subscribes to live template generation progress via SSE with automatic polling fallback.
+ */
+export function subscribeToTemplateJob(jobId, { onUpdate, onFatalError } = {}) {
+  let closed = false;
+  let eventSource = null;
+  let pollTimer = null;
+  let consecutivePollErrors = 0;
+
+  const isTerminal = (status) =>
+    status === 'completed' || status === 'partial' || status === 'failed';
+
+  const cleanup = () => {
+    closed = true;
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const schedulePoll = (delayMs = 1200) => {
+    if (closed) return;
+    pollTimer = setTimeout(async () => {
+      if (closed) return;
+      try {
+        const job = await getTemplateGenerationJob(jobId);
+        consecutivePollErrors = 0;
+        if (closed) return;
+        onUpdate?.(job);
+        if (isTerminal(job.status)) {
+          cleanup();
+          return;
+        }
+      } catch (err) {
+        if (closed) return;
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 5) {
+          cleanup();
+          onFatalError?.(err);
+          return;
+        }
+      }
+      schedulePoll(1200);
+    }, delayMs);
+  };
+
+  if (typeof window !== 'undefined' && typeof window.EventSource === 'function') {
+    try {
+      const streamUrl = buildApiUrl(
+        `/api/templates/jobs/${encodeURIComponent(jobId)}/stream`
+      );
+      eventSource = new window.EventSource(streamUrl);
+
+      const handleEvent = (ev) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse(ev.data);
+          onUpdate?.(parsed);
+          if (isTerminal(parsed.status)) {
+            cleanup();
+          }
+        } catch {
+          // Ignore malformed keepalive chunks
+        }
+      };
+
+      eventSource.addEventListener('snapshot', handleEvent);
+      eventSource.addEventListener('update', handleEvent);
+      eventSource.addEventListener('error', (ev) => {
+        if (closed) return;
+        if (eventSource) {
+          eventSource.close();
+          eventSource = null;
+        }
+        if (ev?.data) {
+          try {
+            const parsed = JSON.parse(ev.data);
+            if (parsed?.error) {
+              cleanup();
+              onFatalError?.(new Error(parsed.error));
+              return;
+            }
+          } catch {
+            // Fall through to polling fallback
+          }
+        }
+        // Fallback smoothly to HTTP polling if SSE drops behind a proxy
+        schedulePoll(400);
+      });
+    } catch {
+      schedulePoll(400);
+    }
+  } else {
+    schedulePoll(400);
+  }
+
+  return cleanup;
+}
+
 /**
  * Calls FastAPI + Gemini to generate 5 homepage templates from combined Part A + Part B answers.
  */
@@ -372,6 +550,8 @@ export async function submitFinalProject({
   aiQuestions = [],
   aiAnswers = {},
   finalRequirements = null,
+  generationJobId = null,
+  generationMetadata = null,
   selectedTemplates = [],
   selectedTemplate = null,
   generatedTemplates = [],
@@ -428,6 +608,8 @@ export async function submitFinalProject({
     ai_questions: Array.isArray(aiQuestions) ? aiQuestions : [],
     ai_answers: aiAnswers || {},
     final_requirements: finalRequirements || null,
+    generation_job_id: generationJobId || generationMetadata?.job_id || null,
+    generation_metadata: generationMetadata || null,
     selected_templates: templatesList.map((tpl) => {
       const previewImg = tpl.previewImage || '';
       const fileName = previewImg ? previewImg.split('/').pop() : '';
@@ -479,4 +661,64 @@ export async function submitFinalProject({
     files: backendResult.files || [],
     message: backendResult.message,
   };
+}
+
+/**
+ * Downloads the printable PDF submission receipt generated from the saved Firestore record.
+ */
+export async function downloadSubmissionReceiptPdf({ referenceId, sessionId = '' }) {
+  if (!referenceId) {
+    throw new Error('Submission reference ID is required to generate a PDF receipt.');
+  }
+
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+  const url = buildApiUrl(`/api/projects/${encodeURIComponent(referenceId)}/receipt${query}`);
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Generating your PDF receipt timed out. Please try again.');
+    }
+    throw new Error('Unable to reach the backend to download your PDF receipt.');
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  if (!response.ok) {
+    let errMessage = `Unable to generate PDF receipt (${response.status}).`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.detail) errMessage = errJson.detail;
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new Error(errMessage);
+  }
+
+  const pdfBlob = await response.blob();
+  if (!pdfBlob || pdfBlob.size === 0) {
+    throw new Error('Generated PDF receipt was empty. Please try again.');
+  }
+
+  const objectUrl = window.URL.createObjectURL(pdfBlob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = `BriefReady-Receipt-${referenceId}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1500);
+  }
+
+  return true;
 }

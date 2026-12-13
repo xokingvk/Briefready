@@ -1,20 +1,23 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowLeft,
   Check,
   CheckCircle2,
+  Download,
   Edit3,
   LayoutTemplate,
   Loader2,
   Mail,
+  RefreshCw,
   User,
 } from 'lucide-react';
 import WorkflowHeader from '../components/common/WorkflowHeader';
 import { useProject } from '../context/ProjectContext';
 import {
+  downloadSubmissionReceiptPdf,
   formatAnswerCategory,
   formatAnswerFeatures,
   formatAnswerVisualStyle,
@@ -24,7 +27,6 @@ import {
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function Confirmation() {
-  const navigate = useNavigate();
   const {
     sessionId,
     projectIdea,
@@ -32,6 +34,8 @@ export default function Confirmation() {
     aiQuestions,
     aiAnswers,
     finalRequirements,
+    templateJobId,
+    generationMetadata,
     selectedTemplates,
     generatedTemplates,
     contactInfo,
@@ -49,6 +53,8 @@ export default function Confirmation() {
   const [contactError, setContactError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState('');
 
   useEffect(() => {
     setContactDraft(contactInfo || { fullName: '', email: '', notes: '' });
@@ -109,6 +115,8 @@ export default function Confirmation() {
         aiQuestions,
         aiAnswers,
         finalRequirements,
+        generationJobId: templateJobId,
+        generationMetadata,
         selectedTemplates,
         generatedTemplates,
         contactInfo: activeContact,
@@ -122,12 +130,20 @@ export default function Confirmation() {
     }
   };
 
-  const handleStartNew = () => {
-    setSubmittedReceipt(null);
-    setSubmitError('');
-    setContactError('');
-    resetProjectWorkflow();
-    navigate('/');
+  const handleDownloadPdfReceipt = async () => {
+    if (!submittedReceipt?.referenceId || downloadingPdf) return;
+    setDownloadingPdf(true);
+    setPdfError('');
+    try {
+      await downloadSubmissionReceiptPdf({
+        referenceId: submittedReceipt.referenceId,
+        sessionId: submittedReceipt.sessionId,
+      });
+    } catch (err) {
+      setPdfError(err?.message || 'Unable to generate your PDF receipt. Please try again.');
+    } finally {
+      setDownloadingPdf(false);
+    }
   };
 
   const featureLabels = formatAnswerFeatures(answers);
@@ -209,18 +225,45 @@ export default function Confirmation() {
               </div>
             </div>
 
+            {pdfError && (
+              <div
+                role="alert"
+                className="mx-auto mt-5 flex max-w-md items-center gap-2 rounded-lg border border-[#C92A2A]/30 bg-[#FFF5F5] px-4 py-2.5 text-left text-xs text-[#C92A2A]"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{pdfError}</span>
+              </div>
+            )}
+
             <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
               <button
                 type="button"
-                onClick={handleStartNew}
-                className="cursor-pointer rounded-lg bg-[#3B5BDB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#324EC2]"
+                onClick={handleDownloadPdfReceipt}
+                disabled={downloadingPdf}
+                className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#3B5BDB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#324EC2] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Start a New Brief
+                {downloadingPdf ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    Generating PDF...
+                  </>
+                ) : pdfError ? (
+                  <>
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    Retry PDF Receipt
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                    Download PDF Receipt
+                  </>
+                )}
               </button>
               <Link
                 to="/"
                 onClick={() => {
                   setSubmittedReceipt(null);
+                  setPdfError('');
                   resetProjectWorkflow();
                 }}
                 className="rounded-lg border border-[#D9DCE2] bg-white px-5 py-2.5 text-sm font-medium text-[#1C1E21] transition-colors hover:bg-[#FAFAF8]"
