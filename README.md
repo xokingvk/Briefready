@@ -323,7 +323,7 @@ large image binaries.
   **KAMALESHWARAN B**     Backend Developer       Backend development and
                                                   API functionality
 
-  **JOHNEZRA**            Team Lead --- API       Team coordination and
+  **JOHNEZRA P**            Team Lead --- API       Team coordination and
                           Integration             API integration
   -----------------------------------------------------------------------
 
