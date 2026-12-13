@@ -327,7 +327,6 @@ large image binaries.
                           Integration             API integration
 
 -----------------------
----------------------------------------------
 
 ## 10. Key Features
 
