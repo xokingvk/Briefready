@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -8,67 +8,93 @@ import {
   Check,
   Loader2,
   RefreshCw,
+  SkipForward,
+  Sparkles,
 } from 'lucide-react';
 import WorkflowHeader from '../components/common/WorkflowHeader';
 import ProgressBar from '../components/questionnaire/ProgressBar';
 import QuestionCard from '../components/questionnaire/QuestionCard';
 import { useProject } from '../context/ProjectContext';
-import { MOCK_QUESTIONS } from '../mock/questions';
+import { BASIC_QUESTIONS, COLOR_PALETTE_PRESETS } from '../mock/questions';
 import {
-  getNextQuestion,
-  submitAnswer,
+  buildAiContextSignature,
+  generateDynamicQuestions,
   submitProjectIdea,
   validateProjectIdea,
 } from '../services/api';
 
-const QUESTION_LOAD_FALLBACK_ERROR =
-  "We couldn't generate your next question. Please try again.";
+const DEFAULT_COLOR_SCHEME = {
+  name: COLOR_PALETTE_PRESETS[0].name,
+  primary: COLOR_PALETTE_PRESETS[0].primary,
+  secondary: COLOR_PALETTE_PRESETS[0].secondary,
+};
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const AI_GENERATION_FALLBACK_ERROR =
+  "We couldn't generate your tailored follow-up questions. Please try again.";
 
-function validateAnswer(question, value) {
-  if (!question || !question.required) return '';
-
-  switch (question.type) {
-    case 'text':
-    case 'textarea':
-      if (!value || !String(value).trim()) {
-        return 'Please enter a response before continuing.';
-      }
-      return '';
-    case 'single-choice':
-      if (!value) {
-        return 'Please select an option to continue.';
-      }
-      return '';
-    case 'multiple-choice': {
-      const min = question.minSelections || 1;
-      if (!Array.isArray(value) || value.length < min) {
-        return `Please select at least ${min} option${min > 1 ? 's' : ''}.`;
-      }
-      return '';
-    }
-    case 'color-picker':
-      if (
-        !value?.primary ||
-        !/^#[0-9A-Fa-f]{6}$/.test(value.primary) ||
-        !value?.secondary ||
-        !/^#[0-9A-Fa-f]{6}$/.test(value.secondary)
-      ) {
-        return 'Please choose valid 6-digit hex codes for both primary and secondary colours.';
-      }
-      return '';
-    case 'contact':
-      if (!value?.fullName?.trim()) {
-        return 'Please enter your full name.';
-      }
-      if (!value?.email?.trim() || !EMAIL_REGEX.test(value.email.trim())) {
-        return 'Please enter a valid email address.';
-      }
-      return '';
-    default:
-      return '';
+function hasSelectedOther(questionType, value) {
+  if (questionType === 'single-choice' || questionType === 'single_choice') {
+    return String(value || '').trim().toLowerCase() === 'other';
   }
+  if (questionType === 'multiple-choice' || questionType === 'multiple_choice') {
+    return (
+      Array.isArray(value) &&
+      value.some((item) => String(item).trim().toLowerCase() === 'other')
+    );
+  }
+  return false;
+}
+
+function validateStepAnswer(question, value, otherValue, colorValue) {
+  if (!question) return '';
+  const allowOther = Boolean(question.allowOther || question.allow_other);
+  const pickedOther = allowOther && hasSelectedOther(question.type, value);
+
+  if (question.type === 'text' || question.type === 'textarea') {
+    if (question.required && (!value || !String(value).trim())) {
+      return 'Please enter a response before continuing.';
+    }
+    return '';
+  }
+
+  if (question.type === 'single-choice' || question.type === 'single_choice') {
+    if (question.required && !value) {
+      return 'Please select an option to continue.';
+    }
+    if (pickedOther && !String(otherValue || '').trim()) {
+      return 'Please enter details for "Other" before continuing.';
+    }
+    return '';
+  }
+
+  if (question.type === 'multiple-choice' || question.type === 'multiple_choice') {
+    const selectedArr = Array.isArray(value) ? value : [];
+    const min = question.minSelections || (question.required ? 1 : 0);
+    if (selectedArr.length < min) {
+      return `Please select at least ${min} option${min > 1 ? 's' : ''}.`;
+    }
+    if (pickedOther && !String(otherValue || '').trim()) {
+      return 'Please describe your custom "Other" option before continuing.';
+    }
+    return '';
+  }
+
+  if (question.type === 'visual-direction') {
+    if (question.required && !value) {
+      return 'Please choose a visual direction to continue.';
+    }
+    if (
+      !colorValue?.primary ||
+      !/^#[0-9A-Fa-f]{6}$/.test(colorValue.primary) ||
+      !colorValue?.secondary ||
+      !/^#[0-9A-Fa-f]{6}$/.test(colorValue.secondary)
+    ) {
+      return 'Please choose valid 6-digit hex colours for your palette.';
+    }
+    return '';
+  }
+
+  return '';
 }
 
 export default function Questions() {
@@ -79,39 +105,59 @@ export default function Questions() {
     projectIdea,
     answers,
     currentQuestionIndex,
-    totalQuestions,
+    questionPhase,
+    aiQuestions,
+    aiAnswers,
+    aiQuestionIndex,
+    aiContextSignature,
     initializeSession,
     saveAnswer,
+    saveAiAnswer,
     setCurrentQuestionIndex,
+    setQuestionPhase,
+    setAiQuestions,
+    setAiAnswers,
+    setAiQuestionIndex,
+    setAiContextSignature,
+    setFinalRequirements,
   } = useProject();
 
   const incomingIdea = location.state?.projectIdea || '';
   const isNewProject = Boolean(location.state?.isNewProject);
-  const editQuestionId = location.state?.editQuestionId;
+  const editBasicQuestionId =
+    location.state?.editBasicQuestionId || location.state?.editQuestionId;
+  const editAiQuestionIndex = location.state?.editAiQuestionIndex;
   const returnToReview = Boolean(location.state?.returnToReview);
 
   const activeIdea = incomingIdea || projectIdea;
   const activeIdeaError = activeIdea ? validateProjectIdea(activeIdea) : '';
   const incomingNavigationToken = `${location.key || 'default'}::${incomingIdea}`;
 
-  const [questionData, setQuestionData] = useState(null);
-  const [draftValue, setDraftValue] = useState('');
-  const [validationError, setValidationError] = useState('');
-  const [loading, setLoading] = useState(Boolean(activeIdea && !activeIdeaError));
-  const [saving, setSaving] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const [retryCount, setRetryCount] = useState(0);
+  const [sessionLoading, setSessionLoading] = useState(
+    Boolean(activeIdea && !activeIdeaError && !sessionId)
+  );
+  const [sessionError, setSessionError] = useState('');
   const [inlineIdea, setInlineIdea] = useState(() =>
     activeIdeaError && activeIdea ? activeIdea : ''
   );
   const [inlineIdeaError, setInlineIdeaError] = useState(() => activeIdeaError);
 
+  const [draftValue, setDraftValue] = useState('');
+  const [draftOther, setDraftOther] = useState('');
+  const [draftColor, setDraftColor] = useState(DEFAULT_COLOR_SCHEME);
+  const [validationError, setValidationError] = useState('');
+
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [aiError, setAiError] = useState('');
+
   const answersRef = useRef(answers);
   answersRef.current = answers;
+  const aiAnswersRef = useRef(aiAnswers);
+  aiAnswersRef.current = aiAnswers;
 
   const handledNewProjectTokenRef = useRef('');
-  const lastCompletedKeyRef = useRef('');
-  const requestSeqRef = useRef(0);
+  const aiAbortRef = useRef(null);
+  const aiRequestInFlightRef = useRef(false);
 
   const hasUnhandledNewProject =
     isNewProject && handledNewProjectTokenRef.current !== incomingNavigationToken;
@@ -121,7 +167,7 @@ export default function Questions() {
       (hasUnhandledNewProject || incomingIdea !== projectIdea || !sessionId)
   );
 
-  // Initialize session once when arriving with a new or changed valid idea
+  // Initialize session once when arriving from Home with a valid idea
   useEffect(() => {
     if (!needsSessionInit) return;
 
@@ -130,10 +176,9 @@ export default function Questions() {
 
     async function ensureSession() {
       try {
-        setLoading(true);
-        setLoadError('');
+        setSessionLoading(true);
+        setSessionError('');
         setValidationError('');
-        setQuestionData(null);
 
         const session = await submitProjectIdea(incomingIdea, {
           signal: controller.signal,
@@ -141,12 +186,13 @@ export default function Questions() {
         if (!active || controller.signal.aborted) return;
 
         handledNewProjectTokenRef.current = incomingNavigationToken;
-        lastCompletedKeyRef.current = '';
         initializeSession({
           sessionId: session.sessionId,
           projectIdea: session.projectIdea,
         });
         setCurrentQuestionIndex(0);
+        setQuestionPhase('basic');
+        setSessionLoading(false);
 
         if (isNewProject) {
           navigate(location.pathname, {
@@ -158,8 +204,8 @@ export default function Questions() {
         if (!active || err?.name === 'AbortError' || controller.signal.aborted) {
           return;
         }
-        setLoadError(err?.message || QUESTION_LOAD_FALLBACK_ERROR);
-        setLoading(false);
+        setSessionError(err?.message || 'Unable to initialize your project session.');
+        setSessionLoading(false);
       }
     }
 
@@ -177,117 +223,225 @@ export default function Questions() {
     navigate,
     initializeSession,
     setCurrentQuestionIndex,
-    retryCount,
+    setQuestionPhase,
   ]);
 
-  // Keep inline validation synced when arriving directly with a short/invalid idea
+  // Sync invalid direct-navigation idea error
   useEffect(() => {
     if (activeIdea && activeIdeaError) {
       setInlineIdea(activeIdea);
       setInlineIdeaError(activeIdeaError);
-      setLoading(false);
+      setSessionLoading(false);
     }
   }, [activeIdea, activeIdeaError]);
 
   // Jump to requested question when coming from Review "Edit"
   useEffect(() => {
-    if (editQuestionId) {
-      const targetIndex = MOCK_QUESTIONS.findIndex((q) => q.id === editQuestionId);
+    if (editBasicQuestionId) {
+      const targetIndex = BASIC_QUESTIONS.findIndex(
+        (q) => q.id === editBasicQuestionId || (editBasicQuestionId === 'color_scheme' && q.id === 'visual_style')
+      );
       if (targetIndex >= 0) {
+        setQuestionPhase('basic');
         setCurrentQuestionIndex(targetIndex);
       }
+    } else if (typeof editAiQuestionIndex === 'number' && editAiQuestionIndex >= 0) {
+      setQuestionPhase('ai');
+      setAiQuestionIndex(editAiQuestionIndex);
     }
-  }, [editQuestionId, setCurrentQuestionIndex]);
+  }, [
+    editBasicQuestionId,
+    editAiQuestionIndex,
+    setQuestionPhase,
+    setCurrentQuestionIndex,
+    setAiQuestionIndex,
+  ]);
 
-  // Fetch the active question once session is ready; prevent duplicate or stale updates
+  // Abort any background Groq call on unmount
   useEffect(() => {
-    if (!activeIdea || activeIdeaError) {
-      setLoading(false);
-      return;
-    }
-
-    if (needsSessionInit || !sessionId) {
-      return;
-    }
-
-    const requestKey = `${sessionId}:${currentQuestionIndex}:${retryCount}`;
-    if (
-      lastCompletedKeyRef.current === requestKey &&
-      questionData?.index === currentQuestionIndex
-    ) {
-      setLoading(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    const requestSeq = ++requestSeqRef.current;
-
-    async function fetchQuestion() {
-      try {
-        setLoading(true);
-        setLoadError('');
-
-        const response = await getNextQuestion({
-          sessionId,
-          questionIndex: currentQuestionIndex,
-          projectIdea: activeIdea,
-          signal: controller.signal,
-          timeoutMs: 15000,
-        });
-
-        if (requestSeq !== requestSeqRef.current || controller.signal.aborted) {
-          return;
-        }
-
-        lastCompletedKeyRef.current = requestKey;
-        setQuestionData(response);
-
-        const q = response.question;
-        const existingAnswer = answersRef.current[q.id];
-
-        if (existingAnswer !== undefined) {
-          setDraftValue(existingAnswer);
-        } else if (q.type === 'multiple-choice') {
-          setDraftValue([]);
-        } else if (q.type === 'color-picker') {
-          const firstPreset = q.presets?.[0];
-          setDraftValue(
-            firstPreset
-              ? {
-                  name: firstPreset.name,
-                  primary: firstPreset.primary,
-                  secondary: firstPreset.secondary,
-                }
-              : { name: 'Indigo & Slate', primary: '#3B5BDB', secondary: '#EEF2FF' }
-          );
-        } else if (q.type === 'contact') {
-          setDraftValue({ fullName: '', email: '', notes: '' });
-        } else {
-          setDraftValue('');
-        }
-        setValidationError('');
-        setLoading(false);
-      } catch (err) {
-        if (
-          requestSeq !== requestSeqRef.current ||
-          err?.name === 'AbortError' ||
-          controller.signal.aborted
-        ) {
-          return;
-        }
-        lastCompletedKeyRef.current = '';
-        setLoadError(err?.message || QUESTION_LOAD_FALLBACK_ERROR);
-        setLoading(false);
-      }
-    }
-
-    fetchQuestion();
     return () => {
-      controller.abort();
+      aiAbortRef.current?.abort();
     };
-    // Intentionally excludes `answers` and `questionData` so typing never triggers re-fetches
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIdea, activeIdeaError, needsSessionInit, sessionId, currentQuestionIndex, retryCount]);
+  }, []);
+
+  const currentBasicQuestion =
+    BASIC_QUESTIONS[
+      Math.min(Math.max(0, currentQuestionIndex), BASIC_QUESTIONS.length - 1)
+    ];
+  const currentAiQuestion =
+    aiQuestions.length > 0
+      ? aiQuestions[Math.min(Math.max(0, aiQuestionIndex), aiQuestions.length - 1)]
+      : null;
+
+  const activeQuestion =
+    questionPhase === 'ai' ? currentAiQuestion : currentBasicQuestion;
+
+  // Hydrate draft inputs whenever active step changes cleanly
+  useEffect(() => {
+    if (questionPhase === 'basic' && currentBasicQuestion) {
+      const q = currentBasicQuestion;
+      const savedVal = answersRef.current[q.id];
+
+      if (q.type === 'multiple-choice') {
+        setDraftValue(Array.isArray(savedVal) ? savedVal : []);
+        setDraftOther(q.otherKey ? answersRef.current[q.otherKey] || '' : '');
+      } else if (q.type === 'single-choice') {
+        setDraftValue(typeof savedVal === 'string' ? savedVal : '');
+        setDraftOther(q.otherKey ? answersRef.current[q.otherKey] || '' : '');
+      } else if (q.type === 'visual-direction') {
+        setDraftValue(typeof savedVal === 'string' ? savedVal : '');
+        setDraftOther('');
+        const savedColor = answersRef.current.color_scheme;
+        setDraftColor(
+          savedColor?.primary
+            ? savedColor
+            : { ...DEFAULT_COLOR_SCHEME }
+        );
+      } else {
+        setDraftValue(typeof savedVal === 'string' ? savedVal : '');
+        setDraftOther('');
+      }
+      setValidationError('');
+      return;
+    }
+
+    if (questionPhase === 'ai' && currentAiQuestion) {
+      const q = currentAiQuestion;
+      const savedEntry = aiAnswersRef.current[q.id];
+      if (savedEntry) {
+        if (q.type === 'multiple_choice') {
+          setDraftValue(Array.isArray(savedEntry.selected) ? savedEntry.selected : []);
+        } else {
+          setDraftValue(
+            typeof savedEntry.selected === 'string'
+              ? savedEntry.selected
+              : Array.isArray(savedEntry.selected)
+                ? savedEntry.selected[0] || ''
+                : ''
+          );
+        }
+        setDraftOther(savedEntry.otherText || '');
+      } else {
+        setDraftValue(q.type === 'multiple_choice' ? [] : '');
+        setDraftOther('');
+      }
+      setValidationError('');
+    }
+  }, [questionPhase, currentQuestionIndex, aiQuestionIndex, currentBasicQuestion, currentAiQuestion]);
+
+  const runGroqQuestionGeneration = useCallback(
+    async (nextAnswers, nextSig) => {
+      if (aiRequestInFlightRef.current) return;
+
+      aiAbortRef.current?.abort();
+      const controller = new AbortController();
+      aiAbortRef.current = controller;
+      aiRequestInFlightRef.current = true;
+
+      setGeneratingAi(true);
+      setAiError('');
+      setValidationError('');
+
+      try {
+        const generated = await generateDynamicQuestions({
+          sessionId,
+          projectIdea: activeIdea,
+          answers: nextAnswers,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        setAiQuestions(generated);
+        setAiAnswers({});
+        setAiQuestionIndex(0);
+        setAiContextSignature(nextSig);
+        setFinalRequirements(null);
+        setGeneratingAi(false);
+      } catch (err) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) return;
+        setAiError(err?.message || AI_GENERATION_FALLBACK_ERROR);
+        setGeneratingAi(false);
+      } finally {
+        aiRequestInFlightRef.current = false;
+      }
+    },
+    [
+      sessionId,
+      activeIdea,
+      setAiQuestions,
+      setAiAnswers,
+      setAiQuestionIndex,
+      setAiContextSignature,
+      setFinalRequirements,
+    ]
+  );
+
+  // If user arrives directly on /questions in 'ai' phase without cached questions, fetch once
+  useEffect(() => {
+    if (
+      questionPhase === 'ai' &&
+      !generatingAi &&
+      !aiError &&
+      aiQuestions.length === 0 &&
+      activeIdea &&
+      !activeIdeaError &&
+      sessionId &&
+      !needsSessionInit
+    ) {
+      const sig = buildAiContextSignature(activeIdea, answersRef.current);
+      runGroqQuestionGeneration(answersRef.current, sig);
+    }
+  }, [
+    questionPhase,
+    generatingAi,
+    aiError,
+    aiQuestions.length,
+    activeIdea,
+    activeIdeaError,
+    sessionId,
+    needsSessionInit,
+    runGroqQuestionGeneration,
+  ]);
+
+  const buildNextBasicAnswers = () => {
+    const q = currentBasicQuestion;
+    const extras = {};
+    if (q.otherKey) {
+      extras[q.otherKey] = hasSelectedOther(q.type, draftValue)
+        ? draftOther.trim()
+        : '';
+    }
+    if (q.type === 'visual-direction') {
+      extras.color_scheme = draftColor;
+    }
+    saveAnswer(q.id, draftValue, extras);
+    return {
+      ...answersRef.current,
+      [q.id]: draftValue,
+      ...extras,
+    };
+  };
+
+  const persistCurrentAiDraft = (skipped = false) => {
+    if (!currentAiQuestion) return;
+    const q = currentAiQuestion;
+    const selected = skipped
+      ? q.type === 'multiple_choice'
+        ? []
+        : ''
+      : draftValue;
+    const otherText =
+      !skipped && hasSelectedOther(q.type, draftValue) ? draftOther.trim() : '';
+
+    saveAiAnswer(q.id, {
+      questionId: q.id,
+      question: q.question,
+      type: q.type,
+      selected,
+      otherText,
+      skipped,
+    });
+  };
 
   const handleStartFromEmpty = async (e) => {
     e.preventDefault();
@@ -300,99 +454,212 @@ export default function Questions() {
 
     try {
       setInlineIdeaError('');
-      setLoadError('');
-      setLoading(true);
+      setSessionError('');
+      setSessionLoading(true);
       const session = await submitProjectIdea(trimmed);
       handledNewProjectTokenRef.current = incomingNavigationToken;
-      lastCompletedKeyRef.current = '';
       initializeSession({
         sessionId: session.sessionId,
         projectIdea: session.projectIdea,
       });
       setCurrentQuestionIndex(0);
+      setQuestionPhase('basic');
+      setSessionLoading(false);
       navigate(location.pathname, {
         replace: true,
         state: { projectIdea: session.projectIdea },
       });
     } catch (err) {
       setInlineIdeaError(err?.message || 'Unable to start project.');
-      setLoading(false);
-    }
-  };
-
-  const handleRetryQuestion = () => {
-    if (loading) return;
-    lastCompletedKeyRef.current = '';
-    setLoadError('');
-    setLoading(true);
-    setRetryCount((count) => count + 1);
-  };
-
-  const handleDraftChange = (nextValue) => {
-    setDraftValue(nextValue);
-    if (validationError) {
-      setValidationError('');
+      setSessionLoading(false);
     }
   };
 
   const handlePrevious = () => {
-    if (questionData?.question) {
-      saveAnswer(questionData.question.id, draftValue);
-    }
     setValidationError('');
-    if (currentQuestionIndex > 0) {
-      setCurrentQuestionIndex(currentQuestionIndex - 1);
+    if (questionPhase === 'basic') {
+      buildNextBasicAnswers();
+      if (currentQuestionIndex > 0) {
+        setCurrentQuestionIndex(currentQuestionIndex - 1);
+      }
+      return;
+    }
+
+    if (questionPhase === 'ai') {
+      if (currentAiQuestion) {
+        const hasVal =
+          Array.isArray(draftValue) ? draftValue.length > 0 : Boolean(draftValue);
+        if (hasVal || draftOther.trim()) {
+          persistCurrentAiDraft(false);
+        }
+      }
+      if (aiQuestionIndex > 0) {
+        setAiQuestionIndex(aiQuestionIndex - 1);
+      } else {
+        setAiError('');
+        setQuestionPhase('basic');
+        setCurrentQuestionIndex(BASIC_QUESTIONS.length - 1);
+      }
     }
   };
 
-  const persistCurrentAnswer = async () => {
-    const currentQuestion = questionData?.question;
-    if (!currentQuestion) return false;
-
-    const err = validateAnswer(currentQuestion, draftValue);
-    if (err) {
-      setValidationError(err);
-      return false;
-    }
-
-    setSaving(true);
-    try {
-      await submitAnswer({
-        sessionId,
-        questionId: currentQuestion.id,
-        answer: draftValue,
-      });
-      saveAnswer(currentQuestion.id, draftValue);
-      return true;
-    } catch (submitErr) {
-      setValidationError(submitErr.message || 'Could not save your answer.');
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleNext = async (e) => {
-    e.preventDefault();
-    const ok = await persistCurrentAnswer();
-    if (!ok) return;
-
-    if (currentQuestionIndex < totalQuestions - 1) {
-      setCurrentQuestionIndex(currentQuestionIndex + 1);
+  const handleSkipAiQuestion = () => {
+    if (!currentAiQuestion || currentAiQuestion.required) return;
+    setValidationError('');
+    persistCurrentAiDraft(true);
+    if (aiQuestionIndex < aiQuestions.length - 1) {
+      setAiQuestionIndex(aiQuestionIndex + 1);
     } else {
       navigate('/review');
     }
   };
 
-  const handleSaveAndReturnToReview = async () => {
-    const ok = await persistCurrentAnswer();
-    if (ok) {
+  const handleNext = (e) => {
+    e.preventDefault();
+
+    if (questionPhase === 'basic') {
+      const err = validateStepAnswer(
+        currentBasicQuestion,
+        draftValue,
+        draftOther,
+        draftColor
+      );
+      if (err) {
+        setValidationError(err);
+        return;
+      }
+
+      const updatedAnswers = buildNextBasicAnswers();
+
+      if (currentQuestionIndex < BASIC_QUESTIONS.length - 1) {
+        setCurrentQuestionIndex(currentQuestionIndex + 1);
+        return;
+      }
+
+      // Finished Q4: move to Part B (Groq follow-up questions) without duplicate requests
+      const nextSig = buildAiContextSignature(activeIdea, updatedAnswers);
+      setQuestionPhase('ai');
+
+      if (aiQuestions.length >= 3 && aiContextSignature === nextSig) {
+        setAiError('');
+        setAiQuestionIndex(0);
+      } else {
+        runGroqQuestionGeneration(updatedAnswers, nextSig);
+      }
+      return;
+    }
+
+    if (questionPhase === 'ai' && currentAiQuestion) {
+      const isOptionalAndBlank =
+        !currentAiQuestion.required &&
+        (Array.isArray(draftValue) ? draftValue.length === 0 : !draftValue) &&
+        !draftOther.trim();
+
+      if (isOptionalAndBlank) {
+        handleSkipAiQuestion();
+        return;
+      }
+
+      const err = validateStepAnswer(
+        currentAiQuestion,
+        draftValue,
+        draftOther,
+        null
+      );
+      if (err) {
+        setValidationError(err);
+        return;
+      }
+
+      persistCurrentAiDraft(false);
+      if (aiQuestionIndex < aiQuestions.length - 1) {
+        setAiQuestionIndex(aiQuestionIndex + 1);
+      } else {
+        navigate('/review');
+      }
+    }
+  };
+
+  const handleSaveAndReturnToReview = () => {
+    if (questionPhase === 'basic') {
+      const err = validateStepAnswer(
+        currentBasicQuestion,
+        draftValue,
+        draftOther,
+        draftColor
+      );
+      if (err) {
+        setValidationError(err);
+        return;
+      }
+      const updatedAnswers = buildNextBasicAnswers();
+      const nextSig = buildAiContextSignature(activeIdea, updatedAnswers);
+
+      // If Q1-Q4 changed, regenerate tailored Part B questions cleanly before Review
+      if (aiQuestions.length >= 3 && aiContextSignature !== nextSig) {
+        setQuestionPhase('ai');
+        runGroqQuestionGeneration(updatedAnswers, nextSig);
+        return;
+      }
+      navigate('/review');
+      return;
+    }
+
+    if (questionPhase === 'ai' && currentAiQuestion) {
+      const err = validateStepAnswer(
+        currentAiQuestion,
+        draftValue,
+        draftOther,
+        null
+      );
+      if (err) {
+        setValidationError(err);
+        return;
+      }
+      const isBlank =
+        (Array.isArray(draftValue) ? draftValue.length === 0 : !draftValue) &&
+        !draftOther.trim();
+      persistCurrentAiDraft(isBlank);
       navigate('/review');
     }
   };
 
-  const isColorPickerStep = questionData?.question?.type === 'color-picker';
+  const handleRetryAi = () => {
+    if (generatingAi) return;
+    const sig = buildAiContextSignature(activeIdea, answersRef.current);
+    runGroqQuestionGeneration(answersRef.current, sig);
+  };
+
+  const canContinue = (() => {
+    if (!activeQuestion) return false;
+    if (questionPhase === 'basic') {
+      return !validateStepAnswer(
+        currentBasicQuestion,
+        draftValue,
+        draftOther,
+        draftColor
+      );
+    }
+    if (questionPhase === 'ai') {
+      const pickedOther = hasSelectedOther(currentAiQuestion.type, draftValue);
+      if (pickedOther && !draftOther.trim()) return false;
+      if (currentAiQuestion.required) {
+        return !validateStepAnswer(currentAiQuestion, draftValue, draftOther, null);
+      }
+      // For optional AI questions, require either a choice or let user use Skip / Next cleanly
+      return true;
+    }
+    return false;
+  })();
+
+  const isVisualDirectionStep =
+    questionPhase === 'basic' && currentBasicQuestion?.type === 'visual-direction';
   const showIdeaEntry = !activeIdea || Boolean(activeIdeaError);
+
+  const previewCategory =
+    answers.website_category === 'Other' && answers.website_category_other
+      ? answers.website_category_other
+      : answers.website_category || '';
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAF8] text-[#1C1E21]">
@@ -400,19 +667,20 @@ export default function Questions() {
 
       <main
         className={`mx-auto w-full flex-1 px-4 py-10 sm:px-6 sm:py-14 ${
-          isColorPickerStep ? 'max-w-5xl' : 'max-w-3xl'
+          isVisualDirectionStep ? 'max-w-5xl' : 'max-w-3xl'
         }`}
       >
-        {/* Empty or Invalid Idea State */}
-        {showIdeaEntry && !loading ? (
+        {showIdeaEntry && !sessionLoading ? (
           <div className="rounded-xl border border-[#E6E8EC] bg-white p-6 shadow-[0_1px_4px_rgba(16,24,40,0.03)] sm:p-8">
             <h1 className="text-xl font-semibold text-[#1C1E21] sm:text-2xl">
-              {activeIdeaError ? 'Tell us a bit more about your idea' : 'Start with your website idea'}
+              {activeIdeaError
+                ? 'Tell us a bit more about your idea'
+                : 'Start with your website idea'}
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-[#555B64]">
               {activeIdeaError
-                ? 'Your project description needs a few more details before we can begin the guided questionnaire.'
-                : 'It looks like you haven\u2019t entered a project idea yet. Describe what you want to build below to start the guided questionnaire.'}
+                ? 'Your project description needs a few more details before we can start the questionnaire.'
+                : 'Describe what you want to build below to begin your personalized project brief.'}
             </p>
 
             <form onSubmit={handleStartFromEmpty} className="mt-5 space-y-3">
@@ -425,7 +693,7 @@ export default function Questions() {
                     setInlineIdeaError('');
                   }
                 }}
-                placeholder="I want to build an e-commerce website for clothing..."
+                placeholder="I want to build an online store for custom sneakers..."
                 className="w-full resize-none rounded-lg border border-[#D9DCE2] bg-white p-3.5 text-sm leading-relaxed text-[#1C1E21] placeholder:text-[#8B929C] focus:border-[#3B5BDB] focus:outline-none"
               />
               {inlineIdeaError && (
@@ -452,7 +720,7 @@ export default function Questions() {
           </div>
         ) : (
           <>
-            {/* Idea context pill — always visible while questionnaire is active or loading */}
+            {/* Persistent Project Idea Bar */}
             <div className="mb-6 flex flex-col gap-1 rounded-lg border border-[#E6E8EC] bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
@@ -470,74 +738,164 @@ export default function Questions() {
               </Link>
             </div>
 
-            {loadError ? (
+            {sessionError ? (
               <div
                 role="alert"
-                className="rounded-xl border border-[#E6E8EC] bg-white p-8 text-center shadow-[0_1px_4px_rgba(16,24,40,0.03)]"
+                className="rounded-xl border border-[#E6E8EC] bg-white p-8 text-center"
               >
-                <AlertCircle
-                  className="mx-auto h-8 w-8 text-[#C92A2A]"
-                  aria-hidden="true"
-                />
+                <AlertCircle className="mx-auto h-8 w-8 text-[#C92A2A]" />
                 <h2 className="mt-3 text-lg font-semibold text-[#1C1E21]">
-                  {QUESTION_LOAD_FALLBACK_ERROR}
+                  Unable to start your session
                 </h2>
-                {loadError !== QUESTION_LOAD_FALLBACK_ERROR && (
-                  <p className="mx-auto mt-1.5 max-w-md text-sm text-[#555B64]">
-                    {loadError}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  onClick={handleRetryQuestion}
-                  disabled={loading}
-                  className="mt-5 inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#3B5BDB] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#324EC2] disabled:opacity-60"
+                <p className="mt-1 text-sm text-[#555B64]">{sessionError}</p>
+                <Link
+                  to="/"
+                  className="mt-5 inline-flex items-center gap-2 rounded-lg bg-[#3B5BDB] px-4 py-2 text-sm font-medium text-white"
                 >
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  Retry
-                </button>
+                  Return Home
+                </Link>
               </div>
-            ) : loading || !questionData ? (
-              <div
-                aria-busy="true"
-                className="rounded-xl border border-[#E6E8EC] bg-white p-8 shadow-[0_1px_4px_rgba(16,24,40,0.03)]"
-              >
+            ) : sessionLoading ? (
+              <div className="rounded-xl border border-[#E6E8EC] bg-white p-8 shadow-[0_1px_4px_rgba(16,24,40,0.03)]">
                 <div className="flex items-center gap-3 text-sm font-medium text-[#555B64]">
                   <Loader2 className="h-4 w-4 animate-spin text-[#3B5BDB]" />
-                  Loading next question...
-                </div>
-                <div className="mt-6 space-y-3">
-                  <div className="h-5 w-2/3 rounded bg-[#F0F1F4]" />
-                  <div className="h-4 w-1/2 rounded bg-[#F5F6F8]" />
-                  <div className="mt-6 h-20 w-full rounded-lg bg-[#F5F6F8]" />
+                  Preparing your workspace...
                 </div>
               </div>
-            ) : (
+            ) : questionPhase === 'ai' && generatingAi ? (
+              <>
+                <ProgressBar
+                  stage="ai"
+                  current={0}
+                  total={3}
+                  section="Understanding Your Project"
+                />
+                <div
+                  aria-busy="true"
+                  className="rounded-xl border border-[#E6E8EC] bg-white p-8 shadow-[0_1px_4px_rgba(16,24,40,0.03)]"
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#3B5BDB]">
+                      <Sparkles className="h-4 w-4 animate-pulse" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <h2 className="text-base font-semibold text-[#1C1E21]">
+                        Preparing tailored questions for{' '}
+                        {answers.project_name || 'your project'}...
+                      </h2>
+                      <p className="mt-1 text-sm text-[#555B64]">
+                        Analyzing your project details to generate 3&ndash;4 quick multiple-choice
+                        questions specific to what you are building.
+                      </p>
+                      <div className="mt-4 inline-flex items-center gap-2 text-xs font-medium text-[#3B5BDB]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        Generating questions with Groq AI
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : questionPhase === 'ai' && aiError ? (
+              <>
+                <ProgressBar
+                  stage="ai"
+                  current={0}
+                  total={3}
+                  section="Understanding Your Project"
+                />
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#E6E8EC] bg-white p-8 text-center shadow-[0_1px_4px_rgba(16,24,40,0.03)]"
+                >
+                  <AlertCircle
+                    className="mx-auto h-8 w-8 text-[#C92A2A]"
+                    aria-hidden="true"
+                  />
+                  <h2 className="mt-3 text-lg font-semibold text-[#1C1E21]">
+                    {AI_GENERATION_FALLBACK_ERROR}
+                  </h2>
+                  {aiError !== AI_GENERATION_FALLBACK_ERROR && (
+                    <p className="mx-auto mt-1.5 max-w-md text-sm text-[#555B64]">
+                      {aiError}
+                    </p>
+                  )}
+                  <p className="mt-2 text-xs text-[#6E747E]">
+                    Your answers from Step 1 are safely preserved.
+                  </p>
+                  <div className="mt-5 flex flex-wrap justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiError('');
+                        setQuestionPhase('basic');
+                        setCurrentQuestionIndex(BASIC_QUESTIONS.length - 1);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D9DCE2] bg-white px-4 py-2 text-sm font-medium text-[#1C1E21] hover:bg-[#FAFAF8]"
+                    >
+                      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                      Back to Basic Details
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRetryAi}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#3B5BDB] px-4 py-2 text-sm font-medium text-white hover:bg-[#324EC2]"
+                    >
+                      <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                      Retry
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : activeQuestion ? (
               <form onSubmit={handleNext} noValidate>
                 <ProgressBar
-                  current={questionData.index}
-                  total={questionData.totalQuestions}
-                  section={questionData.question.section}
+                  stage={questionPhase}
+                  current={
+                    questionPhase === 'ai' ? aiQuestionIndex : currentQuestionIndex
+                  }
+                  total={
+                    questionPhase === 'ai'
+                      ? aiQuestions.length
+                      : BASIC_QUESTIONS.length
+                  }
+                  section={
+                    questionPhase === 'ai'
+                      ? 'Understanding Your Project'
+                      : 'Basic Details'
+                  }
+                  isOptional={questionPhase === 'ai' && !activeQuestion.required}
                 />
 
                 <QuestionCard
-                  question={questionData.question}
+                  question={activeQuestion}
                   value={draftValue}
-                  onChange={handleDraftChange}
+                  onChange={(nextVal) => {
+                    setDraftValue(nextVal);
+                    if (validationError) setValidationError('');
+                  }}
+                  otherValue={draftOther}
+                  onOtherChange={(nextOther) => {
+                    setDraftOther(nextOther);
+                    if (validationError) setValidationError('');
+                  }}
+                  colorValue={draftColor}
+                  onColorChange={(nextColor) => {
+                    setDraftColor(nextColor);
+                    if (validationError) setValidationError('');
+                  }}
                   error={validationError}
                   projectName={answers.project_name || ''}
-                  websiteCategory={answers.website_category || ''}
+                  websiteCategory={previewCategory}
                 />
 
                 {/* Navigation Controls */}
                 <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    {questionData.hasPrevious ? (
+                    {questionPhase === 'ai' || currentQuestionIndex > 0 ? (
                       <button
                         type="button"
                         onClick={handlePrevious}
-                        disabled={saving}
-                        className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D9DCE2] bg-white px-4 py-2.5 text-sm font-medium text-[#1C1E21] transition-colors hover:border-[#C5CAD3] hover:bg-[#FAFAF8] disabled:opacity-50 sm:w-auto"
+                        className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D9DCE2] bg-white px-4 py-2.5 text-sm font-medium text-[#1C1E21] transition-colors hover:border-[#C5CAD3] hover:bg-[#FAFAF8] sm:w-auto"
                       >
                         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                         Previous
@@ -558,35 +916,47 @@ export default function Questions() {
                       <button
                         type="button"
                         onClick={handleSaveAndReturnToReview}
-                        disabled={saving}
-                        className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#3B5BDB]/30 bg-[#EEF2FF] px-4 py-2.5 text-sm font-medium text-[#3B5BDB] transition-colors hover:bg-[#E0E7FF] disabled:opacity-50"
+                        className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#3B5BDB]/30 bg-[#EEF2FF] px-4 py-2.5 text-sm font-medium text-[#3B5BDB] transition-colors hover:bg-[#E0E7FF]"
                       >
                         <Check className="h-4 w-4" aria-hidden="true" />
                         Save &amp; Back to Review
                       </button>
                     )}
 
+                    {questionPhase === 'ai' && !activeQuestion.required && (
+                      <button
+                        type="button"
+                        onClick={handleSkipAiQuestion}
+                        className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#D9DCE2] bg-white px-4 py-2.5 text-sm font-medium text-[#555B64] transition-colors hover:bg-[#FAFAF8] hover:text-[#1C1E21]"
+                      >
+                        Skip
+                        <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+
                     <motion.button
                       type="submit"
-                      disabled={saving}
-                      whileHover={{ y: -1 }}
-                      whileTap={{ scale: 0.98 }}
+                      disabled={!canContinue}
+                      whileHover={canContinue ? { y: -1 } : undefined}
+                      whileTap={canContinue ? { scale: 0.98 } : undefined}
                       transition={{ duration: 0.15 }}
-                      className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#3B5BDB] px-5 py-2.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors hover:bg-[#324EC2] disabled:opacity-60"
+                      className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#3B5BDB] px-5 py-2.5 text-sm font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors hover:bg-[#324EC2] disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {saving ? (
+                      {questionPhase === 'basic' &&
+                      currentQuestionIndex === BASIC_QUESTIONS.length - 1 ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Saving...
+                          Continue to Tailored Questions
+                          <ArrowRight className="h-4 w-4" aria-hidden="true" />
                         </>
-                      ) : questionData.hasNext ? (
+                      ) : questionPhase === 'ai' &&
+                        aiQuestionIndex === aiQuestions.length - 1 ? (
                         <>
-                          Next Question
+                          Review Requirements
                           <ArrowRight className="h-4 w-4" aria-hidden="true" />
                         </>
                       ) : (
                         <>
-                          Review Requirements
+                          Continue
                           <ArrowRight className="h-4 w-4" aria-hidden="true" />
                         </>
                       )}
@@ -594,11 +964,10 @@ export default function Questions() {
                   </div>
                 </div>
               </form>
-            )}
+            ) : null}
           </>
         )}
       </main>
     </div>
   );
 }
-

@@ -22,11 +22,19 @@ try:
         get_firestore_client,
         get_firestore_status,
     )
+    from .question_service import (
+        build_structured_requirements,
+        normalize_ai_discovery_responses,
+    )
 except ImportError:
     from firebase_service import (
         FIRESTORE_COLLECTION,
         get_firestore_client,
         get_firestore_status,
+    )
+    from question_service import (
+        build_structured_requirements,
+        normalize_ai_discovery_responses,
     )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -546,6 +554,29 @@ def _build_firestore_submission_document(
     ai_summary = _normalize_ai_summary(payload_data.get("ai_summary"))
     delivery_record = {"status": "pending", "delivered_at": None}
 
+    answers_dict = (
+        payload_data.get("answers")
+        if isinstance(payload_data.get("answers"), dict)
+        else {}
+    )
+    raw_ai_questions = (
+        payload_data.get("ai_questions")
+        if isinstance(payload_data.get("ai_questions"), list)
+        else []
+    )
+    normalized_ai_answers = normalize_ai_discovery_responses(
+        raw_ai_questions,
+        payload_data.get("ai_answers"),
+    )
+    final_requirements = payload_data.get("final_requirements")
+    if not isinstance(final_requirements, dict):
+        final_requirements = build_structured_requirements(
+            project_idea=original_idea,
+            answers=answers_dict,
+            ai_questions=raw_ai_questions,
+            ai_answers=payload_data.get("ai_answers"),
+        )
+
     return {
         "reference_id": reference_id,
         "submitted_at": submitted_at,
@@ -584,11 +615,11 @@ def _build_firestore_submission_document(
         "primary_color": primary_color,
         "secondary_color": secondary_color,
         "selected_features": selected_features,
-        "questionnaire_answers": (
-            payload_data.get("answers")
-            if isinstance(payload_data.get("answers"), dict)
-            else {}
-        ),
+        "questionnaire_answers": answers_dict,
+        "basic_answers": answers_dict,
+        "ai_questions": raw_ai_questions,
+        "ai_answers": normalized_ai_answers,
+        "final_requirements": final_requirements,
         "delivery": delivery_record,
         "delivery_status": "pending",
         "delivery_timestamp": None,
@@ -1425,6 +1456,35 @@ def _normalize_firestore_submission(raw_doc: dict[str, Any]) -> dict[str, Any]:
             if isinstance(raw_doc.get("questionnaire_answers"), dict)
             else {}
         ),
+        "basic_answers": (
+            raw_doc.get("basic_answers")
+            if isinstance(raw_doc.get("basic_answers"), dict)
+            else (
+                raw_doc.get("questionnaire_answers")
+                if isinstance(raw_doc.get("questionnaire_answers"), dict)
+                else {}
+            )
+        ),
+        "ai_questions": (
+            raw_doc.get("ai_questions")
+            if isinstance(raw_doc.get("ai_questions"), list)
+            else []
+        ),
+        "ai_answers": (
+            raw_doc.get("ai_answers")
+            if isinstance(raw_doc.get("ai_answers"), list)
+            else normalize_ai_discovery_responses(
+                raw_doc.get("ai_questions")
+                if isinstance(raw_doc.get("ai_questions"), list)
+                else [],
+                raw_doc.get("ai_answers"),
+            )
+        ),
+        "final_requirements": (
+            raw_doc.get("final_requirements")
+            if isinstance(raw_doc.get("final_requirements"), dict)
+            else None
+        ),
         "selected_templates": normalized_selected,
         "generated_templates": normalized_generated,
         "images": normalized_images,
@@ -1656,6 +1716,16 @@ def _build_groq_prompt(submission: dict[str, Any]) -> str:
         else "Not provided"
     )
     feature_text = ", ".join(features) if features else "Not provided"
+    ai_answers = submission.get("ai_answers") or []
+    discovery_lines = (
+        "\n".join(
+            f"  - {item.get('question', 'Follow-up')}: {item.get('display_answer', 'Not provided')}"
+            for item in ai_answers
+            if isinstance(item, dict)
+        )
+        if ai_answers
+        else "  - Not provided"
+    )
 
     return (
         "Summarize the following BriefReady website project submission for an admin reviewer.\n\n"
@@ -1671,6 +1741,7 @@ def _build_groq_prompt(submission: dict[str, Any]) -> str:
         f"Secondary Colour: {val_or_missing(colors.get('secondary'))}\n"
         f"Other Design Preferences: {val_or_missing(project.get('other_preferences'))}\n"
         f"Selected Features: {feature_text}\n"
+        f"AI Discovery Answers:\n{discovery_lines}\n"
         f"Selected Design References: {template_names}\n"
         f"Additional User Notes: {val_or_missing(user.get('notes'))}\n"
     )

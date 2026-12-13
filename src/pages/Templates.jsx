@@ -21,6 +21,8 @@ export default function Templates() {
     sessionId,
     projectIdea,
     answers,
+    aiQuestions,
+    aiAnswers,
     selectedTemplates,
     generatedTemplates,
     setGeneratedTemplates,
@@ -38,11 +40,13 @@ export default function Templates() {
     try {
       setLoading(true);
       setError('');
-   const response = await generateTemplates({
-  sessionId,
-  projectIdea,
-  answers,
-   });
+      const response = await generateTemplates({
+        sessionId,
+        projectIdea,
+        answers,
+        aiQuestions,
+        aiAnswers,
+      });
       const generated = response.templates || [];
       setTemplates(generated);
       setGeneratedTemplates(generated);
@@ -53,22 +57,22 @@ export default function Templates() {
     }
   };
 
-useEffect(() => {
-  if (!projectIdea) {
-    setError('Project description is missing. Please complete the questionnaire.');
-    setLoading(false);
-    return;
-  }
+  useEffect(() => {
+    if (!projectIdea) {
+      setError('Project description is missing. Please complete the questionnaire.');
+      setLoading(false);
+      return;
+    }
 
-  if (generatedTemplates.length > 0) {
-    setTemplates(generatedTemplates);
-    setLoading(false);
-    return;
-  }
+    if (generatedTemplates.length > 0) {
+      setTemplates(generatedTemplates);
+      setLoading(false);
+      return;
+    }
 
-  loadTemplates();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-}, [sessionId]);
+    loadTemplates();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
 
   const handleSelectTemplate = async (template) => {
     setSelectingId(template.id);
@@ -115,8 +119,8 @@ useEffect(() => {
               Choose your homepage design directions
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#555B64]">
-             Preview five AI-generated homepage designs tailored to your project and
-select one or more designs to include in your project brief.
+              Preview five AI-generated homepage designs tailored to your project and
+              select one or more designs to include in your project brief.
             </p>
           </div>
 
@@ -135,7 +139,7 @@ select one or more designs to include in your project brief.
               Preparing homepage design references...
             </div>
             <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-              {[1, 2, 3, 4,5].map((skeleton) => (
+              {[1, 2, 3, 4, 5].map((skeleton) => (
                 <div
                   key={skeleton}
                   className="overflow-hidden rounded-xl border border-[#E6E8EC] bg-white p-5"

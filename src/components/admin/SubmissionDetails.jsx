@@ -10,6 +10,7 @@ import {
   Layers,
   ListChecks,
   Maximize2,
+  MessageSquareText,
   Palette,
   RotateCcw,
   User,
@@ -35,11 +36,10 @@ function DetailField({ label, value, mono = false, fullWidth = false }) {
     <div className={fullWidth ? 'sm:col-span-2' : ''}>
       <dt className="text-xs font-medium text-[#6E747E]">{label}</dt>
       <dd
-        className={`mt-1 text-sm ${
-          isMissing
+        className={`mt-1 text-sm ${isMissing
             ? 'text-[#8B929C] italic'
             : `font-medium text-[#1C1E21] ${mono ? 'font-mono text-xs' : ''}`
-        }`}
+          }`}
       >
         {display}
       </dd>
@@ -99,6 +99,10 @@ export default function SubmissionDetails({
   const generatedTemplates = Array.isArray(submission.generated_templates)
     ? submission.generated_templates
     : [];
+  const aiAnswers = Array.isArray(submission.ai_answers)
+    ? submission.ai_answers
+    : [];
+  const finalRequirements = submission.final_requirements || null;
   const [selectedPreviewItem, setSelectedPreviewItem] = useState(null);
   const totalGeneratedCount = images.length > 0 ? images.length : generatedTemplates.length;
 
@@ -150,11 +154,10 @@ export default function SubmissionDetails({
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <span
-              className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                isDelivered
+              className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${isDelivered
                   ? 'bg-[#EDF5F2] text-[#2F6F5E]'
                   : 'bg-[#FEF9EC] text-[#9A6700]'
-              }`}
+                }`}
             >
               {isDelivered ? (
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
@@ -301,18 +304,18 @@ export default function SubmissionDetails({
 
       {/* C. Design Requirements & D. Selected Features */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* C. Design Requirements */}
+        {/* C. Design Preferences */}
         <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
           <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
             <Palette className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
             <h3 className="text-base font-semibold text-[#1C1E21]">
-              Design Requirements
+              Design Preferences
             </h3>
           </div>
 
           <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <DetailField
-              label="Visual Style"
+              label="Visual Direction"
               value={
                 project.visual_style ? formatVisualStyleLabel(project.visual_style) : ''
               }
@@ -328,20 +331,22 @@ export default function SubmissionDetails({
               hex={colors.secondary}
               paletteName={colors.name}
             />
-            <DetailField
-              label="Other Design Preferences"
-              value={project.other_preferences}
-              fullWidth
-            />
+            {project.other_preferences && (
+              <DetailField
+                label="Other Design Preferences"
+                value={project.other_preferences}
+                fullWidth
+              />
+            )}
           </dl>
         </section>
 
-        {/* D. Selected Features */}
+        {/* D. Requested Homepage Sections */}
         <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
           <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
             <ListChecks className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
             <h3 className="text-base font-semibold text-[#1C1E21]">
-              Selected Features
+              Requested Homepage Sections &amp; Features
             </h3>
           </div>
 
@@ -364,6 +369,65 @@ export default function SubmissionDetails({
           )}
         </section>
       </div>
+
+      {/* E. AI Discovery Answers */}
+      <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#F0F1F4] pb-3">
+          <div className="flex items-center gap-2">
+            <MessageSquareText className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
+            <h3 className="text-base font-semibold text-[#1C1E21]">
+              AI Discovery Answers
+            </h3>
+          </div>
+          <span className="text-xs text-[#6E747E]">
+            {aiAnswers.length}{' '}
+            {aiAnswers.length === 1 ? 'follow-up question' : 'follow-up questions'}
+          </span>
+        </div>
+
+        {aiAnswers.length > 0 ? (
+          <dl className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {aiAnswers.map((item, idx) => {
+              const isSkipped = Boolean(item.skipped);
+              const customOther = item.other_text && String(item.other_text).trim();
+              const answerDisplay = valueOrNotProvided(item.display_answer);
+
+              return (
+                <div
+                  key={item.question_id || idx}
+                  className="rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] p-4"
+                >
+                  <dt className="text-xs font-medium text-[#555B64]">
+                    {item.question || `Follow-up ${idx + 1}`}
+                  </dt>
+                  <dd className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <span
+                      className={`text-sm font-medium ${isSkipped ? 'italic text-[#8B929C]' : 'text-[#1C1E21]'
+                        }`}
+                    >
+                      {answerDisplay}
+                    </span>
+                    {isSkipped && (
+                      <span className="rounded border border-[#E2E4E9] bg-white px-2 py-0.5 text-[11px] font-medium text-[#6E747E]">
+                        Skipped
+                      </span>
+                    )}
+                  </dd>
+                  {customOther && !String(item.display_answer || '').includes(customOther) && (
+                    <p className="mt-1 text-xs text-[#555B64]">
+                      Custom note: {customOther}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </dl>
+        ) : (
+          <p className="text-sm italic text-[#8B929C]">
+            No AI discovery questions recorded for this submission (legacy format or skipped).
+          </p>
+        )}
+      </section>
 
       {/* E. Selected Homepage References */}
       <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
@@ -482,12 +546,12 @@ export default function SubmissionDetails({
         />
       </section>
 
-      {/* G. Complete Requirements */}
+      {/* G. Final Project Requirements */}
       <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
         <div className="flex items-center gap-2 border-b border-[#F0F1F4] pb-3">
           <Layers className="h-4 w-4 text-[#3B5BDB]" aria-hidden="true" />
           <h3 className="text-base font-semibold text-[#1C1E21]">
-            Complete Requirements Summary
+            Final Project Requirements
           </h3>
         </div>
 
@@ -497,10 +561,16 @@ export default function SubmissionDetails({
               Project Scope
             </p>
             <p className="mt-1 text-sm font-medium text-[#1C1E21]">
-              {valueOrNotProvided(project.project_name)}
+              {valueOrNotProvided(
+                finalRequirements?.project_overview?.project_name || project.project_name
+              )}
             </p>
             <p className="mt-0.5 text-xs text-[#555B64]">
-              Category: {project.website_category ? formatCategoryLabel(project.website_category) : 'Not provided'}
+              Category:{' '}
+              {finalRequirements?.project_overview?.website_category ||
+                (project.website_category
+                  ? formatCategoryLabel(project.website_category)
+                  : 'Not provided')}
             </p>
           </div>
 
@@ -509,7 +579,10 @@ export default function SubmissionDetails({
               Visual Direction
             </p>
             <p className="mt-1 text-sm font-medium text-[#1C1E21]">
-              {project.visual_style ? formatVisualStyleLabel(project.visual_style) : 'Not provided'}
+              {finalRequirements?.design_preferences?.visual_style ||
+                (project.visual_style
+                  ? formatVisualStyleLabel(project.visual_style)
+                  : 'Not provided')}
             </p>
             <p className="mt-0.5 text-xs text-[#555B64]">
               Palette: {valueOrNotProvided(colors.name)}
@@ -524,10 +597,28 @@ export default function SubmissionDetails({
               {valueOrNotProvided(submission.status)}
             </p>
             <p className="mt-0.5 text-xs text-[#555B64]">
-              Features requested: {features.length} · Selected designs: {selectedTemplates.length}
+              Sections: {features.length} · AI answers:{' '}
+              {aiAnswers.filter((a) => !a.skipped).length} · Designs:{' '}
+              {selectedTemplates.length}
             </p>
           </div>
         </div>
+
+        {Array.isArray(finalRequirements?.summary_highlights) &&
+          finalRequirements.summary_highlights.length > 0 && (
+            <div className="mt-4 rounded-lg border border-[#E6E8EC] bg-white p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#6E747E]">
+                Combined Discovery Brief Highlights
+              </p>
+              <ul className="mt-2 space-y-1.5 text-xs text-[#1C1E21]">
+                {finalRequirements.summary_highlights.map((line, i) => (
+                  <li key={i} className="leading-relaxed">
+                    • {line}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
       </section>
 
       <DesignPreviewModal

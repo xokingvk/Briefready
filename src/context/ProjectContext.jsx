@@ -5,7 +5,7 @@ import {
   useEffect,
   useState,
 } from 'react';
-import { MOCK_QUESTIONS } from '../mock/questions';
+import { BASIC_QUESTIONS } from '../mock/questions';
 
 export const SESSION_STORAGE_KEY = 'briefready_active_session';
 export const SUBMISSION_LOGS_STORAGE_KEY = 'briefready_submission_logs';
@@ -50,6 +50,22 @@ export function ProjectProvider({ children }) {
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(
     saved?.currentQuestionIndex ?? 0
   );
+  const [questionPhase, setQuestionPhase] = useState(
+    saved?.questionPhase === 'ai' ? 'ai' : 'basic'
+  );
+  const [aiQuestions, setAiQuestions] = useState(
+    Array.isArray(saved?.aiQuestions) ? saved.aiQuestions : []
+  );
+  const [aiAnswers, setAiAnswers] = useState(saved?.aiAnswers ?? {});
+  const [aiQuestionIndex, setAiQuestionIndex] = useState(
+    saved?.aiQuestionIndex ?? 0
+  );
+  const [aiContextSignature, setAiContextSignature] = useState(
+    saved?.aiContextSignature ?? ''
+  );
+  const [finalRequirements, setFinalRequirements] = useState(
+    saved?.finalRequirements ?? null
+  );
   const [selectedTemplates, setSelectedTemplates] = useState(
     Array.isArray(saved?.selectedTemplates) ? saved.selectedTemplates : []
   );
@@ -70,6 +86,9 @@ export function ProjectProvider({ children }) {
       Boolean(sessionId) ||
       Boolean(projectIdea) ||
       Object.keys(answers).length > 0 ||
+      aiQuestions.length > 0 ||
+      Object.keys(aiAnswers).length > 0 ||
+      Boolean(finalRequirements) ||
       selectedTemplates.length > 0 ||
       generatedTemplates.length > 0 ||
       Boolean(contactInfo?.fullName || contactInfo?.email || contactInfo?.notes) ||
@@ -87,6 +106,12 @@ export function ProjectProvider({ children }) {
           projectIdea,
           answers,
           currentQuestionIndex,
+          questionPhase,
+          aiQuestions,
+          aiAnswers,
+          aiQuestionIndex,
+          aiContextSignature,
+          finalRequirements,
           selectedTemplates,
           generatedTemplates,
           contactInfo,
@@ -101,6 +126,12 @@ export function ProjectProvider({ children }) {
     projectIdea,
     answers,
     currentQuestionIndex,
+    questionPhase,
+    aiQuestions,
+    aiAnswers,
+    aiQuestionIndex,
+    aiContextSignature,
+    finalRequirements,
     selectedTemplates,
     generatedTemplates,
     contactInfo,
@@ -112,6 +143,12 @@ export function ProjectProvider({ children }) {
     setProjectIdea('');
     setAnswers({});
     setCurrentQuestionIndex(0);
+    setQuestionPhase('basic');
+    setAiQuestions([]);
+    setAiAnswers({});
+    setAiQuestionIndex(0);
+    setAiContextSignature('');
+    setFinalRequirements(null);
     setSelectedTemplates([]);
     setGeneratedTemplates([]);
     setContactInfo({ ...EMPTY_CONTACT });
@@ -125,41 +162,59 @@ export function ProjectProvider({ children }) {
     setProjectIdea(idea);
     setAnswers({});
     setCurrentQuestionIndex(0);
+    setQuestionPhase('basic');
+    setAiQuestions([]);
+    setAiAnswers({});
+    setAiQuestionIndex(0);
+    setAiContextSignature('');
+    setFinalRequirements(null);
     setSelectedTemplates([]);
     setGeneratedTemplates([]);
     setContactInfo({ ...EMPTY_CONTACT });
     setSubmissionResult(null);
   }, []);
 
-  const initializeSession = useCallback(({ sessionId: newId, projectIdea: idea }) => {
-    startNewProjectWorkflow({ sessionId: newId, projectIdea: idea });
-  }, [startNewProjectWorkflow]);
+  const initializeSession = useCallback(
+    ({ sessionId: newId, projectIdea: idea }) => {
+      startNewProjectWorkflow({ sessionId: newId, projectIdea: idea });
+    },
+    [startNewProjectWorkflow]
+  );
 
   const updateProjectIdea = useCallback((idea) => {
     setProjectIdea(idea);
   }, []);
 
-  const saveAnswer = useCallback((questionId, value) => {
-    setAnswers((prev) => ({
-      ...prev,
-      [questionId]: value,
-    }));
+  const saveAnswer = useCallback((questionId, value, extras = null) => {
+    setAnswers((prev) => {
+      const next = {
+        ...prev,
+        [questionId]: value,
+      };
+      if (extras && typeof extras === 'object') {
+        Object.assign(next, extras);
+      }
+      return next;
+    });
+  }, []);
 
-    if (questionId === 'contact_details' && value) {
-      setContactInfo({
-        fullName: value.fullName || '',
-        email: value.email || '',
-        notes: value.notes || '',
-      });
-    }
+  const saveAiAnswer = useCallback((questionId, entry) => {
+    setAiAnswers((prev) => ({
+      ...prev,
+      [questionId]: entry,
+    }));
+  }, []);
+
+  const clearAiDiscoveryState = useCallback(() => {
+    setAiQuestions([]);
+    setAiAnswers({});
+    setAiQuestionIndex(0);
+    setAiContextSignature('');
+    setFinalRequirements(null);
   }, []);
 
   const updateContactInfo = useCallback((nextContact) => {
     setContactInfo(nextContact);
-    setAnswers((prev) => ({
-      ...prev,
-      contact_details: nextContact,
-    }));
   }, []);
 
   const toggleTemplateSelection = useCallback((template) => {
@@ -177,7 +232,14 @@ export function ProjectProvider({ children }) {
     projectIdea,
     answers,
     currentQuestionIndex,
-    totalQuestions: MOCK_QUESTIONS.length,
+    questionPhase,
+    aiQuestions,
+    aiAnswers,
+    aiQuestionIndex,
+    aiContextSignature,
+    finalRequirements,
+    totalBasicQuestions: BASIC_QUESTIONS.length,
+    totalQuestions: BASIC_QUESTIONS.length + aiQuestions.length,
     selectedTemplates,
     generatedTemplates,
     selectedTemplate: selectedTemplates[0] || null,
@@ -187,7 +249,16 @@ export function ProjectProvider({ children }) {
     startNewProjectWorkflow,
     updateProjectIdea,
     saveAnswer,
+    saveAiAnswer,
+    setAnswers,
     setCurrentQuestionIndex,
+    setQuestionPhase,
+    setAiQuestions,
+    setAiAnswers,
+    setAiQuestionIndex,
+    setAiContextSignature,
+    setFinalRequirements,
+    clearAiDiscoveryState,
     setSelectedTemplates,
     setGeneratedTemplates,
     toggleTemplateSelection,

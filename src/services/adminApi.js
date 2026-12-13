@@ -1,6 +1,6 @@
 import { apiFetchJson, resolveApiAssetUrl } from '../config/api';
 import { getStoredAuthToken } from '../context/AuthContext';
-import { MOCK_QUESTIONS } from '../mock/questions';
+import { BASIC_QUESTIONS, LEGACY_OPTION_LABELS } from '../mock/questions';
 
 export function resolveBackendUrl(path) {
   return resolveApiAssetUrl(path);
@@ -46,15 +46,19 @@ export function getDeliveryStatus(submission) {
   return raw === 'delivered' ? 'delivered' : 'pending';
 }
 
-const OPTION_LABEL_MAP = MOCK_QUESTIONS.reduce((acc, question) => {
-  if (Array.isArray(question.options)) {
-    acc[question.id] = question.options.reduce((optMap, opt) => {
-      optMap[opt.value] = opt.label;
-      return optMap;
-    }, {});
-  }
-  return acc;
-}, {});
+const OPTION_LABEL_MAP = BASIC_QUESTIONS.reduce(
+  (acc, question) => {
+    if (Array.isArray(question.options)) {
+      const merged = { ...(LEGACY_OPTION_LABELS[question.id] || {}) };
+      question.options.forEach((opt) => {
+        merged[opt.value] = opt.label;
+      });
+      acc[question.id] = merged;
+    }
+    return acc;
+  },
+  { ...LEGACY_OPTION_LABELS }
+);
 
 export function formatCategoryLabel(value) {
   if (!value) return 'Not provided';

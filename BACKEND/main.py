@@ -36,6 +36,12 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 try:
+    from .question_service import (
+        build_structured_requirements,
+        format_category_display,
+        format_features_list,
+        generate_dynamic_questions,
+    )
     from .admin_service import (
         SUBMISSION_STORAGE_DIR,
         compute_dashboard_stats,
@@ -50,6 +56,12 @@ try:
         update_submission_delivery_status,
     )
 except ImportError:
+    from question_service import (
+        build_structured_requirements,
+        format_category_display,
+        format_features_list,
+        generate_dynamic_questions,
+    )
     from admin_service import (
         SUBMISSION_STORAGE_DIR,
         compute_dashboard_stats,
@@ -305,6 +317,8 @@ class BriefRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
     project_idea: str = Field(min_length=1, max_length=5000)
     answers: dict[str, Any] = Field(default_factory=dict)
+    ai_questions: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
+    ai_answers: dict[str, Any] | list[dict[str, Any]] = Field(default_factory=dict)
 
     @field_validator("project_idea")
     @classmethod
@@ -315,43 +329,100 @@ class BriefRequest(BaseModel):
 
 
 def build_complete_brief(request: BriefRequest) -> str:
-    answers = request.answers
-    color_scheme = answers.get("color_scheme", {})
-    if not isinstance(color_scheme, dict):
-        color_scheme = {}
-    features = answers.get("core_features", [])
-    if not isinstance(features, list):
-        features = [str(features)]
+    answers = request.answers or {}
+    structured = build_structured_requirements(
+        project_idea=request.project_idea,
+        answers=answers,
+        ai_questions=request.ai_questions,
+        ai_answers=request.ai_answers,
+    )
+    overview = structured["project_overview"]
+    design = structured["design_preferences"]
+    colors = design["color_scheme"]
+    features = structured["requested_sections"]
+    discovery = structured["ai_discovery_answers"]
+
+    discovery_block = (
+        "\n".join(
+            f"- {item['question']}: {item['display_answer']}"
+            for item in discovery
+            if not item.get("skipped")
+        )
+        if discovery
+        else "No follow-up answers recorded."
+    )
+    if not discovery_block.strip():
+        discovery_block = "Follow-up questions were skipped by user."
+
+    legacy_audience = overview.get("target_audience")
+    audience_line = (
+        f"\nTARGET AUDIENCE:\n{legacy_audience}\n"
+        if legacy_audience
+        else ""
+    )
 
     return f"""
 PROJECT DESCRIPTION:
-{request.project_idea}
+{overview['original_idea']}
 
 PROJECT NAME:
-{answers.get('project_name', 'Not specified')}
+{overview['project_name']}
 
 BUSINESS CATEGORY:
-{answers.get('website_category', 'Not specified')}
-
-TARGET AUDIENCE:
-{answers.get('target_audience', 'Not specified')}
-
+{overview['website_category']}
+{audience_line}
 VISUAL STYLE:
-{answers.get('visual_style', 'Not specified')}
+{design['visual_style']}
 
 BRAND COLOURS:
-Palette: {color_scheme.get('name', 'Not specified')}
-Primary: {color_scheme.get('primary', 'Not specified')}
-Secondary: {color_scheme.get('secondary', 'Not specified')}
+Palette: {colors.get('name', 'Not specified')}
+Primary: {colors.get('primary', 'Not specified')}
+Secondary: {colors.get('secondary', 'Not specified')}
 
-REQUIRED WEBSITE FEATURES:
-{', '.join(str(item) for item in features)}
+REQUESTED HOMEPAGE SECTIONS & FEATURES:
+{', '.join(str(item) for item in features) if features else 'Not specified'}
+
+PROJECT DISCOVERY ANSWERS:
+{discovery_block}
 
 IMPORTANT:
-Respect the supplied brand colours, project identity, target audience and requested features.
-Generate five visually different designs for the same project.
-Do not invent business information that was not provided.
+Respect the supplied brand colours, project identity, discovery answers and requested homepage sections.
+Generate five visually different designs tailored accurately to this specific project.
+Do not invent business features (such as ecommerce carts or payments) that contradict the brief.
 """
+
+
+@app.post("/api/questions/generate")
+def generate_questions_api(request: BriefRequest):
+    """Generate 3-4 tailored multiple-choice follow-up questions with Groq AI."""
+    questions = generate_dynamic_questions(
+        project_idea=request.project_idea,
+        answers=request.answers,
+        groq_api_key=GROQ_API_KEY,
+        groq_model=GROQ_MODEL,
+    )
+    return {
+        "success": True,
+        "session_id": request.session_id,
+        "count": len(questions),
+        "questions": questions,
+    }
+
+
+@app.post("/api/requirements/finalize")
+def finalize_requirements_api(request: BriefRequest):
+    """Combine Part A basic answers and Part B AI answers into structured requirements."""
+    structured = build_structured_requirements(
+        project_idea=request.project_idea,
+        answers=request.answers,
+        ai_questions=request.ai_questions,
+        ai_answers=request.ai_answers,
+    )
+    return {
+        "success": True,
+        "session_id": request.session_id,
+        "requirements": structured,
+    }
 
 
 @app.get("/")
@@ -436,11 +507,11 @@ class ColorScheme(BaseModel):
 
 class ProjectDetails(BaseModel):
     project_name: str = Field(min_length=1, max_length=200)
-    website_category: str = Field(default="", max_length=100)
+    website_category: str = Field(default="", max_length=250)
     original_idea: str = Field(default="", max_length=5000)
     target_audience: str = Field(default="", max_length=2000)
     project_goal: str | None = Field(default=None, max_length=2000)
-    visual_style: str = Field(default="", max_length=100)
+    visual_style: str = Field(default="", max_length=120)
     color_scheme: ColorScheme = Field(default_factory=ColorScheme)
     other_preferences: str | None = Field(default=None, max_length=2000)
     selected_features: list[str] = Field(default_factory=list, max_length=30)
@@ -463,6 +534,9 @@ class FinalSubmissionRequest(BaseModel):
     user: UserDetails
     project: ProjectDetails
     answers: dict[str, Any] = Field(default_factory=dict)
+    ai_questions: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
+    ai_answers: dict[str, Any] | list[dict[str, Any]] = Field(default_factory=dict)
+    final_requirements: dict[str, Any] | None = Field(default=None)
     selected_templates: list[SelectedTemplateDetails] = Field(min_length=1, max_length=20)
     generated_templates: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
 

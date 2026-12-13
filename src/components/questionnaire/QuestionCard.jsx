@@ -5,6 +5,10 @@ export default function QuestionCard({
   question,
   value,
   onChange,
+  otherValue = '',
+  onOtherChange,
+  colorValue,
+  onColorChange,
   error,
   projectName = '',
   websiteCategory = '',
@@ -18,9 +22,16 @@ export default function QuestionCard({
       className="rounded-xl border border-[#E6E8EC] bg-white p-6 shadow-[0_1px_4px_rgba(16,24,40,0.03)] sm:p-8"
     >
       <div className="mb-6">
-        <h2 className="text-xl font-semibold tracking-tight text-[#1C1E21] sm:text-2xl">
-          {question.question}
-        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-xl font-semibold tracking-tight text-[#1C1E21] sm:text-2xl">
+            {question.question}
+          </h2>
+          {!question.required && (
+            <span className="rounded-md border border-[#E2E4E9] bg-[#FAFAF8] px-2 py-0.5 text-xs font-medium text-[#6E747E]">
+              Optional
+            </span>
+          )}
+        </div>
         {question.description && (
           <p className="mt-2 text-sm leading-relaxed text-[#555B64]">
             {question.description}
@@ -32,6 +43,10 @@ export default function QuestionCard({
         question={question}
         value={value}
         onChange={onChange}
+        otherValue={otherValue}
+        onOtherChange={onOtherChange}
+        colorValue={colorValue}
+        onColorChange={onColorChange}
         error={error}
         projectName={projectName}
         websiteCategory={websiteCategory}
@@ -45,4 +60,3 @@ export default function QuestionCard({
     </motion.div>
   );
 }
-

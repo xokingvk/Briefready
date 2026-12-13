@@ -14,19 +14,14 @@ import {
 } from 'lucide-react';
 import WorkflowHeader from '../components/common/WorkflowHeader';
 import { useProject } from '../context/ProjectContext';
-import { MOCK_QUESTIONS } from '../mock/questions';
-import { submitFinalProject } from '../services/api';
+import {
+  formatAnswerCategory,
+  formatAnswerFeatures,
+  formatAnswerVisualStyle,
+  submitFinalProject,
+} from '../services/api';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function getOptionLabel(questionId, value) {
-  const question = MOCK_QUESTIONS.find((q) => q.id === questionId);
-  if (!question) return value || 'Not provided';
-  if (Array.isArray(value)) {
-    return value.map((v) => question.options?.find((o) => o.value === v)?.label || v);
-  }
-  return question.options?.find((o) => o.value === value)?.label || value || 'Not provided';
-}
 
 export default function Confirmation() {
   const navigate = useNavigate();
@@ -34,6 +29,9 @@ export default function Confirmation() {
     sessionId,
     projectIdea,
     answers,
+    aiQuestions,
+    aiAnswers,
+    finalRequirements,
     selectedTemplates,
     generatedTemplates,
     contactInfo,
@@ -42,7 +40,9 @@ export default function Confirmation() {
   } = useProject();
 
   const [submittedReceipt, setSubmittedReceipt] = useState(null);
-  const [editingContact, setEditingContact] = useState(false);
+  const [editingContact, setEditingContact] = useState(
+    () => !contactInfo?.fullName?.trim() || !EMAIL_REGEX.test(contactInfo?.email || '')
+  );
   const [contactDraft, setContactDraft] = useState(
     contactInfo || { fullName: '', email: '', notes: '' }
   );
@@ -79,10 +79,25 @@ export default function Confirmation() {
       setSubmitError('Please select at least one homepage template before submitting.');
       return;
     }
-    if (!contactInfo?.fullName?.trim() || !EMAIL_REGEX.test(contactInfo?.email || '')) {
+
+    const activeContact = editingContact
+      ? {
+          fullName: contactDraft.fullName?.trim() || '',
+          email: contactDraft.email?.trim() || '',
+          notes: contactDraft.notes?.trim() || '',
+        }
+      : contactInfo;
+
+    if (!activeContact?.fullName?.trim() || !EMAIL_REGEX.test(activeContact?.email || '')) {
       setEditingContact(true);
-      setContactError('Please provide a valid name and email address before submitting.');
+      setContactError('Please provide your name and a valid email address before submitting.');
       return;
+    }
+
+    if (editingContact) {
+      updateContactInfo(activeContact);
+      setContactError('');
+      setEditingContact(false);
     }
 
     setSubmitting(true);
@@ -91,12 +106,14 @@ export default function Confirmation() {
         sessionId,
         projectIdea,
         answers,
+        aiQuestions,
+        aiAnswers,
+        finalRequirements,
         selectedTemplates,
         generatedTemplates,
-        contactInfo,
+        contactInfo: activeContact,
       });
       setSubmittedReceipt(result);
-      // Clear active workflow state immediately after successful submission so the next project starts fresh.
       resetProjectWorkflow();
     } catch (err) {
       setSubmitError(err.message || 'Unable to submit your project brief.');
@@ -113,9 +130,31 @@ export default function Confirmation() {
     navigate('/');
   };
 
-  const featureLabels = getOptionLabel('core_features', answers.core_features || []);
-  const categoryLabel = getOptionLabel('website_category', answers.website_category);
-  const styleLabel = getOptionLabel('visual_style', answers.visual_style);
+  const featureLabels = formatAnswerFeatures(answers);
+  const categoryLabel = formatAnswerCategory(answers);
+  const styleLabel = formatAnswerVisualStyle(answers);
+
+  const discoverySummary = aiQuestions.map((q) => {
+    const ans = aiAnswers?.[q.id];
+    const sel = Array.isArray(ans?.selected)
+      ? ans.selected
+      : ans?.selected
+        ? [ans.selected]
+        : [];
+    const custom = String(ans?.otherText || '').trim();
+    const parts = sel.map((opt) =>
+      String(opt).toLowerCase() === 'other' ? (custom ? `Other: ${custom}` : 'Other') : opt
+    );
+    if (custom && !sel.some((o) => String(o).toLowerCase() === 'other')) {
+      parts.push(`Other: ${custom}`);
+    }
+    return {
+      id: q.id,
+      question: q.question,
+      answer: parts.length > 0 ? parts.join(', ') : 'Skipped',
+      skipped: parts.length === 0,
+    };
+  });
 
   const missingData = !projectIdea && selectedTemplates.length === 0;
 
@@ -145,7 +184,7 @@ export default function Confirmation() {
                 {submittedReceipt.selectedTemplates?.map((t) => t.name).join(', ') ||
                   submittedReceipt.selectedTemplate?.name}
               </span>
-              ) have been prepared for{' '}
+              ) have been saved for{' '}
               <span className="font-medium text-[#1C1E21]">
                 {submittedReceipt.contactInfo?.email}
               </span>
@@ -166,7 +205,7 @@ export default function Confirmation() {
                 </span>
               </div>
               <div className="mt-2 border-t border-[#E6E8EC] pt-2 text-[11px] text-[#6E747E]">
-                Your brief, requirements, and generated design files have been saved on the server and are ready for review.
+                Your brief, discovery answers, and design preferences are saved in Firebase Firestore and ready for review.
               </div>
             </div>
 
@@ -196,7 +235,7 @@ export default function Confirmation() {
               Complete earlier steps first
             </h1>
             <p className="mt-2 text-sm text-[#555B64]">
-              Enter a project idea, answer the guided questions, and pick a homepage
+              Enter a project idea, answer the discovery questions, and pick a homepage
               template before confirming your brief.
             </p>
             <div className="mt-6">
@@ -218,8 +257,8 @@ export default function Confirmation() {
                 Confirm and submit your project brief
               </h1>
               <p className="mt-2 text-sm leading-relaxed text-[#555B64]">
-                Review your project information, requirements, selected design template,
-                and contact details before final submission.
+                Review your project requirements, selected design references, and contact
+                details before final submission.
               </p>
             </div>
 
@@ -259,22 +298,14 @@ export default function Confirmation() {
                       {projectIdea || 'Not provided'}
                     </dd>
                   </div>
-                  <div className="sm:col-span-2">
-                    <dt className="text-xs font-medium text-[#6E747E]">
-                      Target Audience &amp; Primary Action
-                    </dt>
-                    <dd className="mt-1 text-sm leading-relaxed text-[#1C1E21]">
-                      {answers.target_audience || 'Not provided'}
-                    </dd>
-                  </div>
                   <div>
-                    <dt className="text-xs font-medium text-[#6E747E]">Visual Tone</dt>
+                    <dt className="text-xs font-medium text-[#6E747E]">Visual Direction</dt>
                     <dd className="mt-1 text-sm font-medium text-[#1C1E21]">
                       {styleLabel}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs font-medium text-[#6E747E]">Colour Scheme</dt>
+                    <dt className="text-xs font-medium text-[#6E747E]">Colour Palette</dt>
                     <dd className="mt-1 flex flex-wrap items-center gap-3 text-sm font-medium text-[#1C1E21]">
                       {answers.color_scheme?.primary ? (
                         <>
@@ -304,7 +335,7 @@ export default function Confirmation() {
                   </div>
                   <div className="sm:col-span-2">
                     <dt className="text-xs font-medium text-[#6E747E]">
-                      Selected Features
+                      Requested Homepage Sections &amp; Features
                     </dt>
                     <dd className="mt-2 flex flex-wrap gap-1.5">
                       {Array.isArray(featureLabels) && featureLabels.length > 0 ? (
@@ -321,6 +352,31 @@ export default function Confirmation() {
                       )}
                     </dd>
                   </div>
+
+                  {discoverySummary.length > 0 && (
+                    <div className="sm:col-span-2 border-t border-[#F0F1F4] pt-4">
+                      <dt className="text-xs font-medium text-[#6E747E]">
+                        Tailored Discovery Answers
+                      </dt>
+                      <dd className="mt-2 space-y-2">
+                        {discoverySummary.map((item) => (
+                          <div
+                            key={item.id}
+                            className="rounded-lg border border-[#E6E8EC] bg-[#FAFAF8] px-3.5 py-2.5 text-xs"
+                          >
+                            <p className="font-medium text-[#555B64]">{item.question}</p>
+                            <p
+                              className={`mt-1 font-medium ${
+                                item.skipped ? 'italic text-[#8B929C]' : 'text-[#1C1E21]'
+                              }`}
+                            >
+                              {item.answer}
+                            </p>
+                          </div>
+                        ))}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </section>
 
@@ -352,7 +408,7 @@ export default function Confirmation() {
                               title={`${template.name} preview`}
                               srcDoc={template.html}
                               sandbox="allow-scripts"
-                              className="aspect-[16/10] w-full border-0 pointer-events-none bg-white"
+                              className="pointer-events-none aspect-[16/10] w-full border-0 bg-white"
                             />
                           ) : template.previewImage ? (
                             <img
@@ -399,7 +455,7 @@ export default function Confirmation() {
               <section className="rounded-xl border border-[#E6E8EC] bg-white p-6">
                 <div className="flex items-center justify-between border-b border-[#F0F1F4] pb-3">
                   <h2 className="text-base font-semibold text-[#1C1E21]">
-                    Contact Information
+                    Your Contact Information
                   </h2>
                   {!editingContact && (
                     <button
@@ -426,12 +482,13 @@ export default function Confirmation() {
                           htmlFor="confirm-name"
                           className="mb-1 block text-xs font-medium text-[#555B64]"
                         >
-                          Full Name
+                          Full Name <span className="text-[#C92A2A]">*</span>
                         </label>
                         <input
                           id="confirm-name"
                           type="text"
                           value={contactDraft.fullName || ''}
+                          placeholder="Alex Morgan"
                           onChange={(e) => {
                             setContactDraft({ ...contactDraft, fullName: e.target.value });
                             if (contactError) setContactError('');
@@ -444,12 +501,13 @@ export default function Confirmation() {
                           htmlFor="confirm-email"
                           className="mb-1 block text-xs font-medium text-[#555B64]"
                         >
-                          Email Address
+                          Email Address <span className="text-[#C92A2A]">*</span>
                         </label>
                         <input
                           id="confirm-email"
                           type="email"
                           value={contactDraft.email || ''}
+                          placeholder="alex@company.com"
                           onChange={(e) => {
                             setContactDraft({ ...contactDraft, email: e.target.value });
                             if (contactError) setContactError('');
@@ -463,12 +521,13 @@ export default function Confirmation() {
                         htmlFor="confirm-notes"
                         className="mb-1 block text-xs font-medium text-[#555B64]"
                       >
-                        Notes (optional)
+                        Timeline or Additional Notes (optional)
                       </label>
                       <textarea
                         id="confirm-notes"
                         rows={2}
                         value={contactDraft.notes || ''}
+                        placeholder="e.g., Aiming to launch within 4 weeks."
                         onChange={(e) =>
                           setContactDraft({ ...contactDraft, notes: e.target.value })
                         }
@@ -480,26 +539,28 @@ export default function Confirmation() {
                         {contactError}
                       </p>
                     )}
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setContactError('');
-                          setEditingContact(false);
-                        }}
-                        className="cursor-pointer rounded-md border border-[#D9DCE2] px-3 py-1.5 text-xs font-medium text-[#555B64]"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSaveContact}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[#3B5BDB] px-3 py-1.5 text-xs font-medium text-white"
-                      >
-                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                        Save Contact
-                      </button>
-                    </div>
+                    {contactInfo?.fullName && contactInfo?.email && (
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContactError('');
+                            setEditingContact(false);
+                          }}
+                          className="cursor-pointer rounded-md border border-[#D9DCE2] px-3 py-1.5 text-xs font-medium text-[#555B64]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveContact}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[#3B5BDB] px-3 py-1.5 text-xs font-medium text-white"
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          Save Contact
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -569,4 +630,3 @@ export default function Confirmation() {
     </div>
   );
 }
-
