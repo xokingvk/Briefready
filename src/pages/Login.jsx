@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2, Lock, User } from 'lucide-react';
+import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2, Lock, ShieldCheck, User } from 'lucide-react';
 import Logo from '../components/common/Logo';
 import { getHomeRouteForRole, useAuth } from '../context/AuthContext';
 
@@ -180,10 +180,70 @@ export default function Login() {
               </motion.button>
             </form>
 
-            <div className="mt-6 border-t border-[#F0F1F4] pt-4 text-center">
-              <p className="text-xs text-[#6E747E]">
-                Demo access · Your workspace role is assigned automatically upon sign-in.
-              </p>
+            {/* Demo Access */}
+            <div className="mt-6 border-t border-[#F0F1F4] pt-5">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[#6E747E]">
+                  Demo Access
+                </h2>
+                <span className="text-[11px] text-[#8B929C]">Hackathon Preview</span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {/* Admin Account Card */}
+                <div className="rounded-lg border border-[#3B5BDB]/25 bg-[#F5F7FF]/60 p-3">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C1E21]">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#3B5BDB]" aria-hidden="true" />
+                      Admin Account
+                    </span>
+                    <span className="rounded bg-[#EEF2FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#3B5BDB]">
+                      Admin
+                    </span>
+                  </div>
+                  <dl className="mt-2.5 space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[#6E747E]">Username:</dt>
+                      <dd className="font-mono font-medium text-[#1C1E21]">admin</dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[#6E747E]">Password:</dt>
+                      <dd className="font-mono font-medium text-[#1C1E21]">123</dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[#6E747E]">Role:</dt>
+                      <dd className="font-medium text-[#3B5BDB]">Admin</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                {/* User Account Card */}
+                <div className="rounded-lg border border-[#E2E4E9] bg-[#FAFAF8] p-3">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C1E21]">
+                      <User className="h-3.5 w-3.5 text-[#2F6F5E]" aria-hidden="true" />
+                      User Account
+                    </span>
+                    <span className="rounded bg-[#EDF5F2] px-1.5 py-0.5 text-[10px] font-semibold text-[#2F6F5E]">
+                      User
+                    </span>
+                  </div>
+                  <dl className="mt-2.5 space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[#6E747E]">Username:</dt>
+                      <dd className="font-mono font-medium text-[#1C1E21]">user</dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[#6E747E]">Password:</dt>
+                      <dd className="font-mono font-medium text-[#1C1E21]">123</dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[#6E747E]">Role:</dt>
+                      <dd className="font-medium text-[#2F6F5E]">User</dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
             </div>
           </div>
         </motion.div>
